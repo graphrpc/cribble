@@ -1,5 +1,5 @@
 use crate::{
-  enums::{EnumValue, Meant, NO_NAME},
+  enums::{EnumValue, Held, Meant, NO_NAME},
   fixture::*,
   *,
 };
@@ -82,7 +82,7 @@ fn opening_an_enum_changes_no_stored_value() {
 }
 
 #[test]
-fn an_enum_is_read_in_any_case_unless_its_catch_all_holds_names() {
+fn an_enum_is_read_in_any_case_unless_it_is_open_by_name() {
   let t = ValueRef::Text;
   assert_eq!(
     [
@@ -105,6 +105,11 @@ fn an_enum_is_read_in_any_case_unless_its_catch_all_holds_names() {
     assert_eq!(new::HeldName::read(t("Done")), Ok(new::HeldName::Other("Done".into())));
     assert_eq!(new::HeldName::read(t("done")), Ok(new::HeldName::Done));
   }
+  // beside a catch-all of numbers too: `Done` may be a value that this build does not know
+  assert_eq!(
+    [new::Name::read(t("Done")), new::Name::read(t("done"))],
+    [Err(BadValue::Unknown(new::Name::META)), Ok(new::Name::Done)]
+  );
   // an enum by number is asked for by its names too, since those are what a client is told
   assert_eq!(
     [
@@ -172,5 +177,49 @@ fn an_enum_is_read_in_any_case_unless_its_catch_all_holds_names() {
       was.is_by_number()
     ),
     (&["phase"][..], &["new"][..], false, false)
+  );
+}
+
+#[test]
+fn enum_answers_say_their_variant_without_showing_values() {
+  let value = Meant::Value(2);
+  let unknown = Meant::Unknown(Held::Name("s3cret"));
+  assert!(value.is_value() && !value.is_unknown());
+  assert!(unknown.is_unknown() && !unknown.is_value());
+  assert_eq!(value.unwrap_value(), 2);
+  assert_eq!(unknown.try_unwrap_value(), Err(unknown));
+  assert_eq!(unknown.unwrap_unknown(), Held::Name("s3cret"));
+  assert_eq!(value.try_unwrap_unknown(), Err(value));
+
+  let name = Held::Name("s3cret");
+  let number = Held::Number(77777);
+  assert!(name.is_name() && !name.is_number());
+  assert!(number.is_number() && !number.is_name());
+  assert_eq!(name.unwrap_name(), "s3cret");
+  assert_eq!(number.try_unwrap_name(), Err(number));
+  assert_eq!(number.unwrap_number(), 77777);
+  assert_eq!(name.try_unwrap_number(), Err(name));
+
+  let panic_text = |f: fn()| {
+    let err = std::panic::catch_unwind(f).unwrap_err();
+    err
+      .downcast_ref::<&str>()
+      .map(|s| std::string::String::from(*s))
+      .or_else(|| err.downcast_ref::<std::string::String>().cloned())
+      .unwrap()
+  };
+  let on_name = panic_text(|| {
+    let _ = Held::Name("s3cret").unwrap_number();
+  });
+  assert!(
+    on_name.contains("Name") && !on_name.contains("s3cret"),
+    "{on_name}"
+  );
+  let on_number = panic_text(|| {
+    let _ = Held::Number(77777).unwrap_name();
+  });
+  assert!(
+    on_number.contains("Number") && !on_number.contains("77777"),
+    "{on_number}"
   );
 }

@@ -3,28 +3,6 @@ use crate::{FieldPath, fixture::entities::*};
 use std::{boxed::Box, collections::HashSet, format};
 
 #[test]
-fn a_row_gives_what_its_type_says() {
-  let mut dice = Dice(1);
-  dice.of::<Project>(50).iter().for_each(agrees);
-  dice.of::<Issue>(200).iter().for_each(agrees);
-  dice.of::<User>(50).iter().for_each(agrees);
-  dice.of::<Desk>(50).iter().for_each(agrees);
-  dice.of::<Label>(50).iter().for_each(agrees);
-  dice.of::<Note>(50).iter().for_each(agrees);
-}
-
-/// The check itself, held against a `Row` that breaks its word.
-#[test]
-#[should_panic(expected = "Loose.n is never null")]
-fn a_row_that_breaks_its_word_is_found() {
-  let of = Loose { n: Shaky(-1) };
-  agrees(&Strange {
-    of,
-    ..Strange::default()
-  })
-}
-
-#[test]
 fn a_type_is_known_by_its_id_and_not_by_an_address() {
   let (here, there) = (
     Meta::of::<Issue>(),

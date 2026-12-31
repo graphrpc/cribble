@@ -10,7 +10,7 @@ macro_rules! asks {
   ($($n:ident $wire:literal)*) => {
     /// An operator of an input, or one of its groups. It prints as it is written there.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-    #[view(view = copy, skip(is))]
+    #[view(view = copy)]
     #[non_exhaustive]
     pub enum Ask {
       $(
@@ -92,6 +92,7 @@ impl fmt::Display for TokenFault {
 /// to whoever asked: it shows no value but the number of one that an enum does not know.
 #[vitrina::variants(suffix = Rejection, view(new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Rejection {
   /// There is no member, relation or operator of that name.

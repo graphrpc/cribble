@@ -43,19 +43,20 @@ fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3
   for _ in 0..n / 2 {
     let [asked, one, two] = core::array::from_fn(|_| Case::new(of, dice));
     let when = dice.roll(3);
-    let plan = |guard: &dyn Fn(&mut Plan) -> Result<(), Rejection>| {
-      let mut plan = trusted::<E>(asked.filter())?;
+    let plan = |guard: MadeFrom<&dyn Any>| {
+      let (mut plan, mut by) = (trusted::<E>(asked.filter())?, MadeFrom::Unsaid);
       for step in 0..3 {
         if step == when && of.is_guarded() {
           let none = plan.guards.of(of).map(drop);
           let why = Rejection::NoGuard(NoGuardRejection::new(of));
           assert_eq!(none, Err(why));
-          guard(&mut plan).unwrap()
+          by = guard;
+          plan.fill(by).unwrap()
         }
         let more = [&one, &two].get(step as usize).copied();
         if let Some(more) = more {
           let more = more.raw.clone().into_made().unwrap();
-          match plan.narrow(more) {
+          match plan.narrow(more, by) {
             Ok(()) => {}
             Err(Rejection::Limit(_)) => return None,
             Err(why) => panic!("{why:?}"),
@@ -64,7 +65,7 @@ fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3
       }
       Some(plan)
     };
-    let Some(by) = plan(&|plan| plan.guard(&world.viewer)) else {
+    let Some(by) = plan(MadeFrom::Context(&world.viewer)) else {
       continue;
     };
     let entries: Vec<_> = by.guards.entries.iter().map(|entry| entry.of).collect();
@@ -89,7 +90,7 @@ fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3
     }
     seen[2] += usize::from(by.is_never());
     // whoever waives one waives all
-    let waived = plan(&|plan| plan.waive("a job")).unwrap();
+    let waived = plan(MadeFrom::Waived("a job")).unwrap();
     agree(&waived);
     let whys = entries
       .iter()
@@ -121,11 +122,11 @@ fn what_the_server_adds_keeps_its_own_places() {
   let first = Word::SHIFT
     .is_in(one.clone())
     .and(Word::TEXT.ne("a".into()));
-  plan.narrow(made(first)).unwrap();
+  plan.narrow(made(first), MadeFrom::Unsaid).unwrap();
   let second = Word::ABOUT
     .not_in(two.clone())
     .and(Word::SHIFT.then(Shift::END).in_range(1..3));
-  plan.narrow(made(second)).unwrap();
+  plan.narrow(made(second), MadeFrom::Unsaid).unwrap();
   let world = World::new(&mut dice, 1);
   let mut met = [0; 2];
   for row in dice.of::<Word>(2_000) {
@@ -144,12 +145,13 @@ fn what_the_server_adds_keeps_its_own_places() {
 #[test]
 fn a_thousand_conditions_that_the_server_adds_stay_flat() {
   let mut plan = trusted::<Issue>(Issue::NO.eq(1)).unwrap();
-  plan.guard(&Viewer { tenant: 1 }).unwrap();
+  let viewer = Viewer { tenant: 1 };
+  let by = MadeFrom::<&dyn Any>::Context(&viewer);
+  plan.fill(by).unwrap();
   for n in 0..1_000 {
     let two = Issue::NO.ne(n).and(Issue::TITLE.ne("a".into()));
-    plan
-      .narrow(made(if n % 2 == 0 { two } else { Issue::NO.ne(n) }))
-      .unwrap()
+    let more = made(if n % 2 == 0 { two } else { Issue::NO.ne(n) });
+    plan.narrow(more, by).unwrap()
   }
   let nodes = &plan.scope.nodes;
   let (mut next, mut inside) = (1, vec![]);
@@ -168,11 +170,11 @@ fn a_thousand_conditions_that_the_server_adds_stay_flat() {
   while plan.scope.nodes.len() < most {
     let nodes = each.min(most - plan.scope.nodes.len()) as i64;
     let more = Filter::all((1..nodes.max(2)).map(|n| Issue::NO.ne(n)));
-    plan.narrow(made(more)).unwrap()
+    plan.narrow(made(more), by).unwrap()
   }
   assert_eq!(plan.scope.nodes.len(), most);
   let over = Rejection::over(Limit::TreeNodes);
-  assert_eq!(plan.narrow(made(Issue::NO.ne(1))), Err(over));
+  assert_eq!(plan.narrow(made(Issue::NO.ne(1)), by), Err(over));
 }
 
 #[test]
@@ -188,13 +190,15 @@ fn a_guard_that_is_not_made_is_never_left_out() {
   assert_eq!(plan().guard(&nobody), Err(over));
   // what only a guard reads has no guard of its own, and is named
   let mut by = plan();
-  by.guard(&Viewer { tenant: 1 }).unwrap();
+  let viewer = Viewer { tenant: 1 };
+  by.guard(&viewer).unwrap();
   let project = Meta::of::<Project>();
   let none = Rejection::NoGuard(NoGuardRejection::new(project));
   assert_eq!(by.guards.of(project).map(drop), Err(none));
   assert_eq!(by.entities().collect::<Vec<_>>(), [of, project]);
   // until the query itself reads it: then the guard is made from what the query keeps
-  by.narrow(made(Memo::PROJECT.is_found())).unwrap();
+  let more = made(Memo::PROJECT.is_found());
+  by.narrow(more, MadeFrom::Context(&viewer)).unwrap();
   assert!(matches!(by.guards.of(project), Ok(Guard::By(_))));
 }
 
@@ -202,11 +206,7 @@ fn a_guard_that_is_not_made_is_never_left_out() {
 #[test]
 fn what_a_later_condition_discards_is_read_no_more() {
   let viewer = Viewer { tenant: 1 };
-  let steps: [&dyn Fn(&mut Plan); 3] = [
-    &|plan| plan.guard(&viewer).unwrap(),
-    &|plan| plan.narrow(made(Memo::PROJECT.is_found())).unwrap(),
-    &|plan| plan.narrow(made(Filter::<Memo>::never())).unwrap(),
-  ];
+  let steps: [&dyn Fn() -> Filter<Memo>; 2] = [&|| Memo::PROJECT.is_found(), &Filter::never];
   for order in [
     [0, 1, 2],
     [1, 0, 2],
@@ -216,8 +216,14 @@ fn what_a_later_condition_discards_is_read_no_more() {
     [2, 1, 0],
   ] {
     let mut plan = trusted::<Memo>(Memo::BESIDE.any(Memo::ID.eq(1))).unwrap();
+    let mut by = MadeFrom::<&dyn Any>::Unsaid;
     for step in order {
-      steps[step](&mut plan)
+      if step == 0 {
+        by = MadeFrom::Context(&viewer);
+        plan.fill(by).unwrap()
+      } else {
+        plan.narrow(made(steps[step - 1]()), by).unwrap()
+      }
     }
     agree(&plan);
     assert_eq!(plan.guards.entries.len(), 1);
@@ -226,9 +232,11 @@ fn what_a_later_condition_discards_is_read_no_more() {
   }
   // without a guard that reads it, it is gone
   let mut plan = trusted::<Issue>(Filter::always()).unwrap();
-  plan.narrow(made(Issue::PROJECT.is_found())).unwrap();
+  let more = made(Issue::PROJECT.is_found());
+  plan.narrow(more, MadeFrom::Unsaid).unwrap();
   assert_eq!(plan.entities().count(), 2);
-  plan.narrow(made(Filter::<Issue>::never())).unwrap();
+  let none = made(Filter::<Issue>::never());
+  plan.narrow(none, MadeFrom::Unsaid).unwrap();
   plan.guard(&viewer).unwrap();
   agree(&plan);
   assert_eq!(plan.entities().collect::<Vec<_>>(), [Meta::of::<Issue>()])
@@ -250,15 +258,12 @@ fn the_factor_of_a_service_goes_with_the_query() {
       Plan::check(request, &gate).unwrap().0
     };
     let many = || made(Memo::BESIDE.any(Memo::ID.eq(1)));
-    over(memo().narrow(many()));
+    over(memo().narrow(many(), MadeFrom::Unsaid));
     let mut by = memo();
     by.guard(&viewer).unwrap();
-    over(by.clone().narrow(many()));
-    let again = |by: &dyn Any| {
-      let by = by.downcast_ref::<Viewer>().unwrap();
-      Context::new_in(by.clone(), Global).map(Some)
-    };
-    over(by.copy_in(&Global, again).unwrap().narrow(many()));
+    over(by.clone().narrow(many(), MadeFrom::Context(&viewer)));
+    let mut copy = by.copy_in(&Global).unwrap();
+    over(copy.narrow(many(), MadeFrom::Context(&viewer)));
     // and for a guard that goes over many rows
     over(memo().guard(&Viewer { tenant: i64::MAX }))
   }
@@ -272,25 +277,17 @@ fn the_factor_of_a_service_goes_with_the_query() {
 fn a_copy_in_another_memory_is_the_same_query() {
   let world = World::new(&mut Dice(3), 5);
   let mut dice = Dice(0xC09);
-  let again = |by: &dyn Any| {
-    let by = by.downcast_ref::<Viewer>().unwrap();
-    Context::new_in(by.clone(), &Global).map(Some)
-  };
   let (of, mut met) = (Meta::of::<Issue>(), 0);
   for _ in 0..200 {
     let [asked, added] = core::array::from_fn(|_| Case::new(of, &mut dice));
     let Some(mut plan) = trusted::<Issue>(asked.filter()) else {
       continue;
     };
-    plan.guard(&world.viewer).unwrap();
-    plan.narrow(made(added.filter::<Issue>())).unwrap();
-    let copy = plan.copy_in(&&Global, again).unwrap();
-    // a copy goes on by itself: its context is there
-    let mut back = copy.copy_in(&Global, |by| {
-      let by = by.downcast_ref::<Viewer>().unwrap();
-      Context::new(by.clone()).map(Some)
-    });
-    let back = back.as_mut().unwrap();
+    let by = MadeFrom::<&dyn Any>::Context(&world.viewer);
+    plan.fill(by).unwrap();
+    plan.narrow(made(added.filter::<Issue>()), by).unwrap();
+    let copy = plan.copy_in(&&Global).unwrap();
+    let back = &mut copy.copy_in(&Global).unwrap();
     assert_eq!(format!("{plan:?}"), format!("{back:?}"));
     for row in world.of(of) {
       let holds = |plan: &Plan| {
@@ -305,9 +302,8 @@ fn a_copy_in_another_memory_is_the_same_query() {
       assert_eq!(holds(&plan), holds(back));
       met += usize::from(holds(back) == [true; 3])
     }
-    back
-      .narrow(made(Issue::PARTS.any(Filter::always())))
-      .unwrap()
+    let more = made(Issue::PARTS.any(Filter::always()));
+    back.narrow(more, by).unwrap()
   }
   assert!(met > 100, "{met}");
 }

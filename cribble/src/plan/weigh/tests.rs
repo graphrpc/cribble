@@ -202,10 +202,12 @@ fn answers<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut usize
     };
     let mut want = told(&plan, 0, Some(of), &[]);
     // neither the guard nor what the server adds is asked for
+    let by = MadeFrom::Context(world.viewer.clone());
     if of.is_guarded() {
       plan.guard(&world.viewer).unwrap()
     }
-    plan.narrow(case.raw.clone().into_made().unwrap()).unwrap();
+    let more = case.raw.clone().into_made().unwrap();
+    plan.narrow(more, by.erased()).unwrap();
     let mut got = all.asked.into_inner();
     let refused = got
       .first()

@@ -513,7 +513,7 @@ fn what_a_request_is_made_of_has_not_grown() {
     size_of::<Request<Issue>>(),
     size_of::<crate::plan::Plan>(),
   ];
-  let most = [18, 416, 56, 224, 464];
+  let most = [18, 416, 56, 224, 440];
   assert!(
     sizes.iter().zip(most).all(|(n, most)| *n <= most),
     "{sizes:?}"

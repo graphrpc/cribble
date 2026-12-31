@@ -8,7 +8,7 @@ mod tests;
 
 /// Whether a backend answers a question exactly as cribble does in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Answer {
   /// It does.
@@ -19,7 +19,7 @@ pub enum Answer {
 
 /// Why a backend does not answer a question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Reason {
   /// It does not know it.

@@ -40,7 +40,7 @@ fn a_definition_gives_its_names() {
     all(
       &Definition::new(
         "Money",
-        Sort::Composite(CompositeSort::new().with_operand(true))
+        Sort::Composite(CompositeSort::new().with_ops(Ops::Equal))
       ),
       &o
     ),
@@ -266,7 +266,7 @@ fn a_key_has_a_type() {
   let lost = with_key(&["nobody"]);
   assert_eq!(
     [
-      key_type(&Model::composite_operand("Money", "rows"), &o),
+      key_type(&Model::composite("Money", "rows", Ops::Equal), &o),
       key_type(&lost, &o)
     ],
     [None, None]
@@ -294,4 +294,15 @@ fn a_rust_name_has_one_neutral_form() {
     assert_eq!(snake(rust), neutral, "{rust}");
     assert_eq!(snake(neutral), neutral);
   }
+}
+
+#[test]
+fn a_pick_says_its_variant() {
+  let scalar = Pick::Scalar("Int".into());
+  let skipped = Pick::Skipped(Skip::Unsaid);
+  assert!(scalar.is_scalar() && !scalar.is_skipped() && skipped.is_skipped());
+  assert_eq!(scalar.clone().unwrap_scalar(), "Int");
+  assert_eq!(skipped.clone().try_unwrap_scalar(), Err(skipped.clone()));
+  assert_eq!(skipped.unwrap_skipped(), Skip::Unsaid);
+  assert_eq!(scalar.clone().try_unwrap_own(), Err(scalar));
 }

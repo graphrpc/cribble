@@ -472,3 +472,18 @@ fn a_number_that_no_memory_holds_has_a_size_nevertheless() {
     }
   }
 }
+
+#[test]
+fn number_results_say_their_variant() {
+  assert!(BadNumber::Form.is_form() && !BadNumber::Form.is_digits());
+  assert!(BadNumber::Digits.is_digits() && BadNumber::OutOfMemory.is_out_of_memory());
+
+  let exact = Fit::Exact(7u8);
+  let between = Fit::Between(3u8);
+  assert!(exact.is_exact() && !exact.is_above());
+  assert!(between.is_between() && Fit::<u8>::Above.is_above() && Fit::<u8>::Below.is_below());
+  assert_eq!(exact.unwrap_exact(), 7);
+  assert_eq!(Fit::<u8>::Above.try_unwrap_exact(), Err(Fit::Above));
+  assert_eq!(between.unwrap_between(), 3);
+  assert_eq!(Fit::<u8>::Below.try_unwrap_between(), Err(Fit::Below));
+}

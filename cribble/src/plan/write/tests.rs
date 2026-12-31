@@ -130,6 +130,6 @@ fn a_condition_without_a_node_is_not_every_row() {
   let said = Tree::write(of, lost(), &mut vec![], None, &caps);
   assert_eq!(said.err(), none);
   let mut plan = trusted::<Issue>(Filter::always()).unwrap();
-  assert_eq!(plan.narrow(lost()).err(), none);
+  assert_eq!(plan.narrow(lost(), MadeFrom::Unsaid).err(), none);
   assert_eq!(plan.scope.nodes.len(), 1)
 }

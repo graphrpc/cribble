@@ -50,7 +50,6 @@ impl<A: Allocator + Clone> Plan<A> {
       meta: of,
       links,
       factor: limits.factor(),
-      by: By::Unsaid,
       guards: Guards {
         entries: Vec::new_in(alloc.clone()),
       },
@@ -66,7 +65,7 @@ impl<A: Allocator + Clone> Plan<A> {
     };
     if !of.is_guarded() {
       // nobody gives it a guard later, so nothing that it reads may need one
-      plan.fill()?
+      plan.fill(MadeFrom::Unsaid)?
     }
     Ok((plan, cost))
   }

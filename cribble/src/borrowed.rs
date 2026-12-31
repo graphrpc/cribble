@@ -1,7 +1,7 @@
 //! Operands that are only borrowed, and take no memory to be passed.
 use crate::{
-  Blob, Cell, Composite, EnumMeta, Filter, Holds, Kind, Length, Members, Path, Ranged, Row, Scalar,
-  Unstorable, Whole,
+  Blob, Cell, Composite, EnumMeta, Filter, Holds, Kind, Length, Members, Octets, Path, Ranged, Row,
+  Scalar, Unstorable, Whole,
   guard::ReachedFrom,
   path::NullState,
   shape::{Compared, Facts, Shape},
@@ -16,8 +16,9 @@ mod tests;
 /// A scalar that borrows an operand: a `&V` stands for a value of it, and takes no memory to be
 /// passed.
 ///
-/// - A text borrows a `str`, a `String`, and packvec's `Utf8Bytes` of any memory. Bytes borrow a
-///   `[u8]`, an array, a `Vec`, and packvec's `Bytes` of any memory. Both borrow a reference to one.
+/// - A text borrows a `str`, a `String`, and packvec's `Utf8Bytes` of any memory. Bytes of any
+///   length borrow a `[u8]`, an array, a `Vec`, and packvec's `Bytes` of any memory. Both borrow a
+///   reference to one.
 /// - A scalar over an allocator borrows its own values from any memory: a `Status` a
 ///   `Status<&Arena>`.
 /// - A codec by hand says for itself what stands for a value of it. One that is a text as it stands
@@ -42,11 +43,18 @@ pub trait Borrows<V: ?Sized>: Scalar {
   fn storable_borrowed(v: &V) -> Result<(), Unstorable>;
 }
 
-/// A text stands for itself, whatever it lies in, and so do bytes.
+/// A text stands for itself, whatever it lies in, and so do bytes. An array owns no memory, and
+/// bytes of another length would find nothing, and in silence.
 macro_rules! as_it_stands {
   ($($v:ty [$($of:tt)*] => $codec:ty as $lent:ty;)*) => { $(
     impl<$($of)*> Borrows<$v> for $codec {
       fn lower_borrowed(v: &$v) -> &$lent {
+        const {
+          assert!(
+            !Self::LENGTH.is_exact(),
+            "bytes of one length are passed as they are, without `borrowed`"
+          )
+        }
         v
       }
 
@@ -64,10 +72,10 @@ as_it_stands! {
   str [A: Allocator] => Utf8Bytes<A> as str;
   String [A: Allocator] => Utf8Bytes<A> as str;
   Utf8Bytes<B> [A: Allocator, B: Allocator] => Utf8Bytes<A> as str;
-  [u8] [A: Allocator] => Blob<A> as [u8];
-  [u8; N] [A: Allocator, const N: usize] => Blob<A> as [u8];
-  Vec<u8, B> [A: Allocator, B: Allocator] => Blob<A> as [u8];
-  Bytes<B> [A: Allocator, B: Allocator] => Blob<A> as [u8];
+  [u8] [T: Octets] => Blob<T> as [u8];
+  [u8; N] [T: Octets, const N: usize] => Blob<T> as [u8];
+  Vec<u8, B> [T: Octets, B: Allocator] => Blob<T> as [u8];
+  Bytes<B> [T: Octets, B: Allocator] => Blob<T> as [u8];
 }
 
 /// A reference stands for what the value behind it stands for.
@@ -91,7 +99,7 @@ macro_rules! by_reference {
 by_reference! {
   String [];
   Utf8Bytes<A> [A: Allocator,];
-  Blob<A> [A: Allocator,];
+  Blob<T> [T: Octets,];
 }
 
 /// What stands at a path whose operands are only borrowed: [`Path::borrowed`] makes it.

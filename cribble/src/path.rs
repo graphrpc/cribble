@@ -68,7 +68,7 @@ const RELATION: u16 = 1 << 15;
 
 /// One step of a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 pub enum Hop {
   /// To the member at that place of its type.
   Member(u16),

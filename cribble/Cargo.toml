@@ -24,7 +24,7 @@ derive = ["dep:cribble-derive"]
 [dependencies]
 cribble-derive = { workspace = true, optional = true }
 cribble-model = { workspace = true }
-packvec = { workspace = true }
+packvec = { workspace = true, features = ["vitrina"] }
 vitrina = { workspace = true, features = ["allocator_api", "derive"] }
 
 [lints]

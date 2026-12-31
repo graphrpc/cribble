@@ -1,12 +1,12 @@
 //! The model of an entity, a composite and an enum, and what is wrong with one.
 use crate::{
   CompositeSort, EntitySort, MAX_KEY_PARTS, MAX_PAIRS, MAX_STEPS, ModelError, NullPlace, Ops,
-  PolicyWord, Sort, Store,
+  PolicyWord, Sort, Store, constant,
   error::{
-    DerivedError, EmptyUniqueError, FoldedError, GuardWordError, KeyPartsError, KeySizeError,
-    MisplacedError, NameError, NoMemberError, NoNumberError, NoValueError, NullKeyError,
-    OneFieldError, PairsError, RepeatedError, SameNumberError, SkippedError, SortPathError,
-    TwiceError, UnstoredError,
+    DerivedError, EmptyError, EmptyUniqueError, FoldedError, GuardWordError, KeyPartsError,
+    KeySizeError, MisplacedError, NameError, NestedError, NoMemberError, NoNumberError,
+    NoValueError, NullKeyError, OneFieldError, OperatorsError, PairsError, RepeatedError,
+    SameConstantError, SameNumberError, SkippedError, SortPathError, TwiceError, UnstoredError,
   },
   is_name, snake,
 };
@@ -27,6 +27,7 @@ mod tests;
 /// The shape of a member, as an input needs to know it.
 #[vitrina::variants(suffix = Shape, view(new))]
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Shape {
   /// A scalar, by what it may be asked.
@@ -67,6 +68,7 @@ impl Shape {
 
 /// The words for the layers of a foreign type: `nullable(list(as = Codec))`.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Words {
   /// `as = Path`: the type that speaks for a foreign one.
@@ -81,9 +83,30 @@ pub enum Words {
   Nullable(Box<Words>),
 }
 
+impl Words {
+  /// Whether a collection stands in a collection, or a null in a null.
+  fn nests(&self) -> bool {
+    match self {
+      Self::List(of) | Self::Set(of) => of.is_many() || of.nests(),
+      Self::Nullable(of) => matches!(**of, Self::Nullable(_)) || of.nests(),
+      Self::As(_) | Self::Bytes => false,
+    }
+  }
+
+  /// Whether a collection is among them.
+  fn is_many(&self) -> bool {
+    match self {
+      Self::List(_) | Self::Set(_) => true,
+      Self::Nullable(of) => of.is_many(),
+      Self::As(_) | Self::Bytes => false,
+    }
+  }
+}
+
 /// How generated code reads and sets a member.
 #[vitrina::variants(suffix = Access, view(new))]
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Access {
   /// By the field of that Rust name.
@@ -131,6 +154,9 @@ pub struct Member {
   name: String,
   /// The final Rust type, layers and all.
   rust: String,
+  /// What its constant says of it first.
+  #[view(option, with(into), skip(ref, ref_mut))]
+  doc: Option<String>,
   /// How it is read and set.
   #[view(with)]
   access: Access,
@@ -171,6 +197,7 @@ impl Member {
       access: Access::Field(name.clone()),
       name,
       rust: rust.into(),
+      doc: None,
       words: None,
       was: vec![],
       policy: PolicyWord::Unsaid,
@@ -181,6 +208,14 @@ impl Member {
       regex: false,
       asked: None,
     }
+  }
+
+  /// The name of its constant, `TITLE`: that of the field, or of the method that reads it.
+  pub fn constant(&self) -> String {
+    constant(match &self.access {
+      Access::Field(field) => field,
+      Access::Methods(methods) => &methods.get,
+    })
   }
 }
 
@@ -199,6 +234,7 @@ pub struct Pair {
 /// What ties a relation's two sides.
 #[vitrina::variants(suffix = Tie, view(new))]
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Tie {
   /// `ref`: members that hold the target's key, part by part.
@@ -246,6 +282,9 @@ pub struct Relation {
   target: String,
   /// What ties the two.
   tie: Tie,
+  /// What its constant says of it first.
+  #[view(default, option, with(into), skip(ref, ref_mut))]
+  doc: Option<String>,
   /// `open` or `restricted`.
   #[view(default, with)]
   policy: PolicyWord,
@@ -264,6 +303,11 @@ impl Relation {
       Tie::Join(join) => !join.one,
     }
   }
+
+  /// The name of its constant, `PROJECT`.
+  pub fn constant(&self) -> String {
+    constant(&self.name)
+  }
 }
 
 /// A definition as its names need it: no member.
@@ -279,6 +323,7 @@ pub struct Definition {
 
 /// The type's one word about a guard.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Guarding {
   /// An entity whose rows need a guard.
@@ -302,6 +347,9 @@ pub struct Model {
   /// The Rust type's own name, where it is not the neutral one.
   #[view(option, with(into), skip(ref, ref_mut))]
   rust: Option<String>,
+  /// The parameter that names the memory of its values.
+  #[view(option, with, skip(ref, ref_mut))]
+  allocator: Option<AllocatorParam>,
   /// Its word about a guard.
   #[view(with)]
   guarding: Guarding,
@@ -342,6 +390,7 @@ impl Model {
       definition,
       module,
       rust: None,
+      allocator: None,
       guarding,
       key: key.iter().map(|k| (*k).to_owned()).collect(),
       was: vec![],
@@ -372,24 +421,12 @@ impl Model {
     )
   }
 
-  /// A composite that is not compared as a whole.
-  pub fn composite(name: impl Into<String>, module: impl Into<String>) -> Self {
-    Self::of_composite(name.into(), module.into(), CompositeSort::new())
-  }
-
-  /// A composite that is compared as a whole.
-  pub fn composite_operand(name: impl Into<String>, module: impl Into<String>) -> Self {
-    Self::of_composite(
-      name.into(),
-      module.into(),
-      CompositeSort::new().with_operand(true),
-    )
-  }
-
-  fn of_composite(name: String, module: String, sort: CompositeSort) -> Self {
+  /// A composite, by what it may be asked as a whole: [`Ops::Opaque`] is nothing.
+  pub fn composite(name: impl Into<String>, module: impl Into<String>, ops: Ops) -> Self {
+    let sort = Sort::Composite(CompositeSort::new().with_ops(ops));
     Self::of(
-      Definition::new(name, Sort::Composite(sort)),
-      module,
+      Definition::new(name, sort),
+      module.into(),
       Guarding::Anywhere,
       &[],
     )
@@ -413,7 +450,9 @@ impl Model {
   /// What can be told without the Rust type. The compiler tells the rest, on the emitted items.
   pub fn check(&self) -> Result<(), ModelError> {
     let definition = || self.definition.name.clone();
-    let known = |name: &str| self.members.iter().find(|m| m.name == name);
+    let members: BTreeMap<&str, &Member> =
+      self.members.iter().map(|m| (m.name.as_str(), m)).collect();
+    let known = |name: &str| members.get(name).copied();
     let member = |name: &String| {
       known(name)
         .map(|_| ())
@@ -446,7 +485,19 @@ impl Model {
         }
         true
       }
-      Sort::Composite(_) => false,
+      Sort::Composite(composite) => {
+        if self.members.is_empty() {
+          return Err(ModelError::Empty(EmptyError::new(definition())));
+        }
+        if matches!(composite.ops(), Ops::Textual | Ops::Flags) {
+          return Err(ModelError::Operators(OperatorsError::new(
+            definition(),
+            composite.ops(),
+            "a composite",
+          )));
+        }
+        false
+      }
     };
     if entity != matches!(self.guarding, Guarding::Guarded | Guarding::Unguarded) {
       return Err(ModelError::GuardWord(GuardWordError::new(definition())));
@@ -456,6 +507,10 @@ impl Model {
       ("unique", !entity && !self.unique.is_empty()),
       ("revision", !entity && self.revision > 0),
       ("sort_by", !entity && !self.sort_by.is_empty()),
+      (
+        "backref",
+        !entity && self.relations.iter().any(|r| matches!(r.tie, Tie::Back(_))),
+      ),
       ("range", entity && self.range.is_some()),
     ];
     if let Some((word, _)) = misplaced.into_iter().find(|w| w.1) {
@@ -472,10 +527,8 @@ impl Model {
         .map(|m| &m.name)
         .chain(self.relations.iter().map(|r| &r.name))
     };
-    let earlier = self
-      .was
-      .iter()
-      .chain(self.members.iter().flat_map(|m| &m.was));
+    let earlier = || self.members.iter().flat_map(|m| &m.was);
+    let own = || core::iter::once(&self.definition.name).chain(&self.was);
     // those of other definitions, and of what an input is made over: they are printed too
     let asked = || self.members.iter().filter_map(|m| m.asked.as_ref());
     let others = self
@@ -485,15 +538,18 @@ impl Model {
       .chain(asked().map(|a| &a.said))
       .chain(asked().filter_map(|a| composite(&a.shape)))
       .chain(self.sort_by.iter().flatten());
-    if let Some(name) = core::iter::once(&self.definition.name)
+    if let Some(name) = own()
       .chain(names())
-      .chain(earlier)
+      .chain(earlier())
       .chain(others)
       .find(|n| !is_name(n))
     {
       return Err(ModelError::Name(NameError::new(definition(), name.clone())));
     }
-    if let Some(name) = repeated(names()) {
+    if let Some(name) = repeated(names())
+      .or_else(|| repeated(names().chain(earlier())))
+      .or_else(|| repeated(own()))
+    {
       return Err(ModelError::Twice(TwiceError::new(
         definition(),
         name.clone(),
@@ -520,6 +576,17 @@ impl Model {
         field.clone(),
       )));
     }
+    let constants = || {
+      let of = self.members.iter().map(Member::constant);
+      of.chain(self.relations.iter().map(Relation::constant))
+    };
+    let mut seen = BTreeSet::new();
+    if let Some(constant) = constants().find(|c| !seen.insert(c.clone())) {
+      return Err(ModelError::SameConstant(SameConstantError::new(
+        definition(),
+        constant,
+      )));
+    }
     // what the words name
     self.key.iter().try_for_each(member)?;
     once("key", &self.key)?;
@@ -544,6 +611,12 @@ impl Model {
       once("range", &[start.clone(), end.clone()])?;
     }
     for m in &self.members {
+      if m.words.as_ref().is_some_and(Words::nests) {
+        return Err(ModelError::Nested(NestedError::new(
+          definition(),
+          m.name.clone(),
+        )));
+      }
       m.derived.iter().try_for_each(member)?;
       once("derived", &m.derived)?;
       if let Some(source) = m
@@ -560,7 +633,10 @@ impl Model {
     }
     for r in &self.relations {
       let (mine, most): (Vec<&String>, usize) = match &r.tie {
-        Tie::Reference(tie) => (tie.by.iter().collect(), MAX_KEY_PARTS),
+        Tie::Reference(tie) => {
+          once("ref", &tie.by)?;
+          (tie.by.iter().collect(), MAX_KEY_PARTS)
+        }
         Tie::References(tie) => (vec![&tie.list], 1),
         Tie::Join(tie) => (tie.on.iter().map(|p| &p.mine).collect(), MAX_PAIRS),
         Tie::Back(_) => continue,
@@ -596,7 +672,7 @@ fn ends(range: &Option<(String, String)>) -> Option<(&str, &str)> {
     .map(|(start, end)| (start.as_str(), end.as_str()))
 }
 
-fn path(module: &str, name: &str) -> String {
+pub(crate) fn path(module: &str, name: &str) -> String {
   if module.is_empty() {
     name.to_owned()
   } else {
@@ -613,7 +689,7 @@ fn composite(shape: &Shape) -> Option<&String> {
   }
 }
 
-fn repeated<'a, T: Ord>(mut all: impl Iterator<Item = &'a T>) -> Option<&'a T> {
+pub(crate) fn repeated<'a, T: Ord>(mut all: impl Iterator<Item = &'a T>) -> Option<&'a T> {
   let mut seen = BTreeSet::new();
   all.find(|x| !seen.insert(*x))
 }
@@ -660,7 +736,19 @@ pub struct CatchAll {
   rust: String,
 }
 
-/// An enum. A new one is closed, and stored by name.
+/// The parameter by which a type names the memory of its values: `Kind<A: Allocator = Global>`.
+#[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(new)]
+pub struct AllocatorParam {
+  /// Its name.
+  #[view(new(into))]
+  name: String,
+  /// Its default, a Rust type. What stands once for every memory stands at it.
+  #[view(new(into))]
+  default: String,
+}
+
+/// An enum. A new one is closed, stored by name, and compared by equality.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
 #[view(new, skip(push, extend, insert, remove, pop, retain, truncate, take))]
 pub struct EnumModel {
@@ -676,12 +764,18 @@ pub struct EnumModel {
   /// Earlier names.
   #[view(default, with, vec(item = earlier_name))]
   was: Vec<String>,
-  /// How it is stored. Unsaid is by name, and an enum with a catch-all has to say.
+  /// How it is stored. Unsaid is by name, and an enum with a catch-all or with numbers has to say.
   #[view(default, option, with, skip(ref, ref_mut))]
   store: Option<Store>,
   /// The catch-all.
   #[view(default, option, with, skip(ref, ref_mut))]
   unknown: Option<CatchAll>,
+  /// What can be asked of it. An order is that of its names, or of its numbers, as it is stored.
+  #[view(default(value = Ops::Equal), with)]
+  ops: Ops,
+  /// The parameter that names the memory of its catch-all.
+  #[view(default, option, with, skip(ref, ref_mut))]
+  allocator: Option<AllocatorParam>,
   /// The values.
   values: Vec<EnumValue>,
 }
@@ -695,22 +789,24 @@ impl EnumModel {
   /// What can be told without the Rust type.
   pub fn check(&self) -> Result<(), ModelError> {
     let definition = || self.name.clone();
-    if self.unknown.is_some() && self.store.is_none() {
-      return Err(ModelError::Unstored(UnstoredError::new(definition())));
+    let open = self.unknown.is_some();
+    if self.store.is_none() && (open || self.values.iter().any(|v| v.number.is_some())) {
+      return Err(ModelError::Unstored(UnstoredError::new(definition(), open)));
     }
     if self.values.is_empty() {
       return Err(ModelError::NoValue(NoValueError::new(definition())));
     }
+    if matches!(self.ops, Ops::Textual | Ops::Flags) {
+      return Err(ModelError::Operators(OperatorsError::new(
+        definition(),
+        self.ops,
+        "an enum",
+      )));
+    }
     let names = || self.values.iter().map(|v| &v.name);
-    let earlier = self
-      .was
-      .iter()
-      .chain(self.values.iter().flat_map(|v| &v.was));
-    if let Some(name) = core::iter::once(&self.name)
-      .chain(names())
-      .chain(earlier)
-      .find(|n| !is_name(n))
-    {
+    let earlier = || self.values.iter().flat_map(|v| &v.was);
+    let own = || core::iter::once(&self.name).chain(&self.was);
+    if let Some(name) = own().chain(names()).chain(earlier()).find(|n| !is_name(n)) {
       return Err(ModelError::Name(NameError::new(definition(), name.clone())));
     }
     let variants = || {
@@ -720,13 +816,18 @@ impl EnumModel {
         .map(|v| &v.variant)
         .chain(self.unknown.as_ref().map(|u| &u.variant))
     };
-    if let Some(name) = repeated(names()).or_else(|| repeated(variants())) {
+    if let Some(name) = repeated(names())
+      .or_else(|| repeated(variants()))
+      .or_else(|| repeated(names().chain(earlier())))
+      .or_else(|| repeated(own()))
+    {
       return Err(ModelError::Twice(TwiceError::new(
         definition(),
         name.clone(),
       )));
     }
-    if self.unknown.is_none() {
+    // where an input may write a name in any case
+    if !open || self.store == Some(Store::Number) {
       let mut seen = BTreeMap::new();
       for name in names() {
         if let Some(first) = seen.insert(name.to_ascii_lowercase(), name) {

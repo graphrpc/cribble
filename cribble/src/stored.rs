@@ -10,12 +10,14 @@
 //! keeps the form that it was written in.
 use crate::{Holds, HoldsForm, Limbs, Number};
 use core::fmt;
+use vitrina::View;
 
 #[cfg(test)]
 mod tests;
 
 /// Why a number is not written, or bytes are not read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(view = copy)]
 #[non_exhaustive]
 pub enum StoredError {
   /// The type has no such bytes: it does not say what it holds, or it is a set of flags.

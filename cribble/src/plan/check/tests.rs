@@ -331,7 +331,12 @@ fn a_condition_that_its_type_does_not_have_is_refused() {
   let bits = Rejection::UndeclaredBits(UndeclaredBitsRejection::new(at(Issue::RIGHTS.at())));
   assert_eq!(why(Issue::RIGHTS.has_all(Rights(0b1001))), bits);
   let range = Rejection::ReversedRange(ReversedRangeRejection::new(at(Issue::NO.at())));
-  assert_eq!(why(Issue::NO.in_range(5..4)), range);
+  #[expect(
+    clippy::reversed_empty_ranges,
+    reason = "tests that a reversed range is refused"
+  )]
+  let reversed = Issue::NO.in_range(5..4);
+  assert_eq!(why(reversed), range);
 }
 
 /// It would find nothing by `eq`, and by `ne` let rows pass, in silence.

@@ -1154,11 +1154,12 @@ fn a_stretch_that_goes_deeper_than_a_path_is_refused() {
   let at = |n| (0..n).fold(Steps::NONE, |s, _| s.and(Hop::Member(0)).unwrap());
   let shift = |n| Path::<Issue, Whole<Shift>>::over(at(n));
   assert_eq!(made(&shift(7).overlaps(1..2)).operands.len(), 3);
-  for f in [
-    shift(8).overlaps(1..2),
-    shift(8).encloses(1..1),
-    shift(8).enclosed_by(2..1),
-  ] {
+  #[expect(
+    clippy::reversed_empty_ranges,
+    reason = "tests a reversed stretch past the step limit"
+  )]
+  let reversed = shift(8).enclosed_by(2..1);
+  for f in [shift(8).overlaps(1..2), shift(8).encloses(1..1), reversed] {
     assert_eq!(why(&f), Some(Over::Limit(Limit::Steps)))
   }
 }

@@ -7,18 +7,13 @@ use crate::{Limit, Limits, filter::Made, meta::MadeGuard, rejection::*};
 mod tests;
 
 impl<A: Allocator + Clone> Plan<A> {
-  /// The guards of this query are made from that value, of which it keeps a copy.
-  pub(crate) fn guard<T: Clone + Send + Sync + 'static>(
-    &mut self,
-    by: &T,
-  ) -> Result<(), Rejection> {
-    self.by = By::Context(Context::new_in(by.clone(), self.alloc())?);
-    self.fill()
+  /// The guards of this query are made from that value.
+  pub(crate) fn guard(&mut self, by: &dyn Any) -> Result<(), Rejection> {
+    self.fill(MadeFrom::Context(by))
   }
 
   pub(crate) fn waive(&mut self, why: &'static str) -> Result<(), Rejection> {
-    self.by = By::Waived(why);
-    self.fill()
+    self.fill(MadeFrom::Waived(why))
   }
 
   /// What bounds the guards, and what the server's own code asks: what nobody passes, with the factor
@@ -27,26 +22,27 @@ impl<A: Allocator + Clone> Plan<A> {
     Limits::caps().with_factor(self.factor)
   }
 
-  /// Asks for that too. No policy is asked, and what nobody passes bounds the whole scope.
+  /// Asks for that too. `by` is what the guards of this query are made from. No policy is asked, and
+  /// what nobody passes bounds the whole scope.
   ///
   /// After an error the plan is not to be read. Its scope may be lost, and then it gives no part.
-  pub(crate) fn narrow(&mut self, more: Made<A>) -> Result<(), Rejection> {
+  pub(crate) fn narrow(&mut self, more: Made<A>, by: MadeFrom<&dyn Any>) -> Result<(), Rejection> {
     let (of, caps) = (self.meta, self.limits());
     let (more, said) = Tree::write(of, more, &mut self.links, None, &caps)?;
     let none = Tree::empty_in(self.alloc());
     self.scope = core::mem::replace(&mut self.scope, none).and(more, &caps)?;
     self.scope.weigh(said, of, &self.links, None, &caps)?;
-    match self.by {
+    match by {
       // the guard comes later, and with it those of what this reaches
-      By::Unsaid if of.is_guarded() => Ok(()),
-      _ => self.fill(),
+      MadeFrom::Unsaid if of.is_guarded() => Ok(()),
+      _ => self.fill(by),
     }
   }
 
   /// Gives each guarded entity its guard whose rows the scope or the filter reads. One that has an
   /// entry keeps it, and an entry goes whose rows neither reads any more. Rows that only a guard reads
   /// need none: it takes them as they are.
-  pub(super) fn fill(&mut self) -> Result<(), Rejection> {
+  pub(crate) fn fill(&mut self, by: MadeFrom<&dyn Any>) -> Result<(), Rejection> {
     let (alloc, caps) = (self.alloc(), self.limits());
     let mut read = Vec::new_in(alloc.clone());
     read.give(self.meta)?;
@@ -66,12 +62,12 @@ impl<A: Allocator + Clone> Plan<A> {
       if self.guards.entries.iter().any(|entry| entry.of == of) {
         continue;
       }
-      let guard = match &self.by {
-        By::Unsaid => return Err(Rejection::NoGuard(NoGuardRejection::new(of))),
-        By::Waived(why) => Err(*why),
-        By::Context(by) => {
+      let guard = match by {
+        MadeFrom::Unsaid => return Err(Rejection::NoGuard(NoGuardRejection::new(of))),
+        MadeFrom::Waived(why) => Err(why),
+        MadeFrom::Context(by) => {
           let other = || Rejection::OtherContext(OtherContextRejection::new(of));
-          let made = match make(by.get(), &alloc).ok_or_else(other)? {
+          let made = match make(by, &alloc).ok_or_else(other)? {
             MadeGuard::Heap(guard) => guard.into_made()?.copy_in(&alloc)?,
             MadeGuard::Memory(guard) => guard.into_made()?.copy_in(&alloc)?,
           };

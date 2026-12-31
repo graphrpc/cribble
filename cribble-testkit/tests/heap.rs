@@ -9,7 +9,7 @@
 //! case_two_guards_for_one_entity: E0119
 #![allow(dead_code, unexpected_cfgs)]
 
-use cribble::{enums::*, guard::*, ops, path::*, plan::Context, *};
+use cribble::{enums::*, guard::*, ops, path::*, *};
 use cribble_testkit::memory::{
   Heap, Metered, beside_the_heap as beside, whole_or_out_of_heap as whole, whole_or_out_of_memory,
 };
@@ -807,38 +807,15 @@ fn a_guard_beside_the_heap_asks_it_for_nothing() {
 }
 
 #[test]
-fn a_context_is_kept_in_the_memory_of_its_query() {
-  let by = Viewer { team: LONG };
-  let team = |of: Context<&Metered>| of.get().downcast_ref::<Viewer>().map(|by| by.team.0);
-  let asked = whole_or_out_of_memory(|memory| {
-    let kept = || Context::new_in(by, memory)?.copy_in(memory).map(team);
-    let there = beside(kept);
-    assert!(memory.refused() > 0 || there.contains(LONG.0), "{there}");
-    there
-  });
-  assert_eq!(asked, 2);
-  // `clone` stays in that memory, and `copy_in` goes into another of its type
-  let (own, other) = (Metered::granting_all(), Metered::granting_all());
-  let first = Context::new_in(by, &own).unwrap();
-  let copy = first.clone();
-  assert_eq!((own.asked(), other.asked()), (2, 0));
-  let there = first.copy_in(&other).unwrap();
-  assert_eq!((own.asked(), other.asked()), (2, 1));
-  drop((first, copy));
-  assert_eq!((own.held(), team(there)), (0, Some(LONG.0)));
-}
-
-#[test]
-fn a_value_and_a_context_are_whole_or_out_of_memory() {
+fn a_value_is_whole_or_out_of_memory() {
   let (text, bytes) = (ValueRef::Text(LONG.0), ValueRef::Bytes(LONG.0.as_bytes()));
   let weight = Wide(9);
   let asked = [
     whole(|| String::lift(text)),
     whole(|| packvec::Utf8Bytes::lift(text)),
-    whole(|| Blob::lift(bytes)),
+    whole(|| <Blob>::lift(bytes)),
     whole(|| NumberBuf::try_from(Number::wide(&weight))),
     whole(|| NumberBuf::parse("12345678901234567890123456789012345678901234567890", 99)),
-    whole(|| Context::new([7; 9]).map(|of| of.get().is::<[i32; 9]>())),
   ];
   assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
 }

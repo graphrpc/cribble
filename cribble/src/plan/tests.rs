@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Lift, Request, Scalar, SortKey, Wanted, fixture::entities::*};
-use std::{format, string::String, sync::Arc, vec, vec::Vec};
+use std::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 
 /// A service checks in one task and reads in another, whatever its entity is made of.
 #[test]
@@ -23,14 +23,17 @@ fn a_request_in_shared_memory_and_its_plan_go_there_too() {
 }
 
 #[test]
-fn a_query_keeps_a_copy_of_its_context() {
-  let first = Context::new(Viewer { tenant: 7 }).unwrap();
-  let copy = first.clone();
-  drop(first);
-  assert_eq!(copy.get().downcast_ref(), Some(&Viewer { tenant: 7 }));
-  assert!(copy.get().downcast_ref::<i64>().is_none());
-  let said = [By::default(), By::Context(copy), By::Waived("a job")].map(|by| format!("{by:?}"));
-  assert_eq!(said, ["Unsaid", "Context(..)", "Waived(\"a job\")"]);
+fn a_context_is_found_by_its_type_and_is_not_shown() {
+  let by = MadeFrom::Context(Viewer { tenant: 7 });
+  let MadeFrom::Context(erased) = by.erased() else {
+    panic!()
+  };
+  assert_eq!(erased.downcast_ref(), Some(&Viewer { tenant: 7 }));
+  assert!(erased.downcast_ref::<i64>().is_none());
+  let said = [MadeFrom::Unsaid, by, MadeFrom::Waived("a job")];
+  let same = said.each_ref().map(|by| format!("{:?}", by.erased()));
+  assert_eq!(same, ["Unsaid", "Context(..)", "Waived(\"a job\")"]);
+  assert_eq!(same, said.map(|by| format!("{by:?}")));
 }
 
 fn number(n: i64) -> Operand {
@@ -70,7 +73,6 @@ fn plan() -> Plan {
     meta: of,
     links: vec![Reach::new(of, Issue::PROJECT.at()).unwrap()],
     factor: 10,
-    by: By::Waived("why"),
     guards: Guards {
       entries: vec![
         Entry {
@@ -159,7 +161,6 @@ fn a_plan_gives_each_part_and_the_guards_first() {
   );
   let own = (plan.meta().name(), plan.links().len(), plan.take().size());
   assert_eq!(own, ("Issue", 1, Some(9)));
-  assert!(matches!(plan.by(), By::Waived("why")));
   let key = &plan.order.keys()[0];
   assert_eq!(
     (

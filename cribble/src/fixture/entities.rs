@@ -1,7 +1,7 @@
 //! Entities written by hand: between them, one of each shape that a member or a relation can have.
 use crate::{enums::*, guard::*, ops, path::*, *};
 use core::marker::PhantomData;
-use std::{boxed::Box, format, string::String, vec::Vec};
+use std::{boxed::Box, string::String, vec::Vec};
 
 /// A small source of numbers that is the same in every run.
 pub(crate) struct Dice(pub(crate) u64);
@@ -818,40 +818,4 @@ impl Word {
   );
   pub(crate) const ALIKE: Link<Word, Word, Many> =
     Link::join(1, "alike", &[pair(Word::TEXT, Word::TEXT)]);
-}
-
-/// What a row gives for each member, held against what its type says of it.
-pub(crate) fn agrees<T: Members>(row: &T) {
-  fn check(of: &'static Meta, row: &dyn Row) {
-    for (n, m) in (0..).zip(of.members()) {
-      let name = format!("{}.{}", of.name(), m.name());
-      let one = |cell: Cell<'_>, null: bool| match (cell, m.kind(), m.inside()) {
-        (Cell::Null, ..) => assert!(null, "{name} is never null"),
-        (Cell::Value(v), Some(kind), None) => assert_eq!(v.kind(), kind, "{name}"),
-        (Cell::Row(row), None, Some(inside)) => check(inside, row),
-        _ => panic!("{name} is of another shape"),
-      };
-      match m.list() {
-        ListKind::No => {
-          one(row.cell(n), m.is_nullable());
-          assert_eq!(row.each(n, &mut |_| true), None, "{name}");
-        }
-        kind => {
-          let null = matches!(kind, ListKind::List(of) if of.is_nullable())
-            || matches!(kind, ListKind::Set(of) if of.is_nullable());
-          let whole = row.each(n, &mut |cell| {
-            one(cell, null);
-            false
-          });
-          match row.cell(n) {
-            Cell::List => assert_eq!(whole, Some(false), "{name}"),
-            Cell::Null => assert!(m.is_nullable() && whole.is_none(), "{name}"),
-            _ => panic!("{name} is a collection"),
-          }
-        }
-      }
-    }
-    assert!(matches!(row.cell(of.members().len() as u16), Cell::Null));
-  }
-  check(Meta::of::<T>(), row)
 }

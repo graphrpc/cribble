@@ -1,7 +1,8 @@
 //! Where a request becomes a query.
 use crate::{
   Checked, Entity, Limit, Limits, Policy, Profile, Rejection, Request, Settings, ValueRef,
-  plan::Plan, rejection::LimitRejection,
+  plan::{MadeFrom, Plan},
+  rejection::LimitRejection,
 };
 use core::fmt;
 use std::alloc::Allocator;
@@ -132,7 +133,7 @@ impl Gate<'_> {
     request: impl Into<Request<E, A>>,
   ) -> Result<Checked<E, E::Guarding, A>, Rejection> {
     let asked = request.into().into_asked()?;
-    Plan::check(asked, self).map(|(plan, cost)| Checked::new(plan, cost))
+    Plan::check(asked, self).map(|(plan, cost)| Checked::new(plan, cost, MadeFrom::Unsaid))
   }
 }
 

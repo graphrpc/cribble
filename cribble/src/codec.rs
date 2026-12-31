@@ -281,7 +281,4 @@ impl<'t> Scalar for &'t str {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub use heap::Blob;
-
-#[cfg(any(feature = "std", feature = "alloc"))]
 mod heap;

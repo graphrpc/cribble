@@ -3,6 +3,7 @@
 //! case_with_a_code: E0308
 //! case_with_words: "told without a code"
 //! case_with_both: E0277, "the trait bound `u8: From<char>` is not satisfied"
+//! case_with_a_place: E0308, "expected `u8`", at "'4'"
 //! fault_that_a_test_sees: fails when run
 #![allow(unexpected_cfgs)]
 
@@ -16,6 +17,9 @@ compile_error!("told without a code");
 
 #[cfg(case_with_both)]
 const THREE: fn(char) -> u8 = <u8 as From<char>>::from;
+
+#[cfg(case_with_a_place)]
+const FOUR: u8 = '4';
 
 #[test]
 fn a_fault_is_seen() {

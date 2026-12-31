@@ -2,10 +2,12 @@
 //!
 //! A case stands in an integration test, `<crate>/tests/<file>.rs`, behind `#[cfg(case_x)]` and
 //! beside lines that compile. The file's header says how it fails: by a code, by words of the
-//! message, or by both. A fault compiles, and then a test of the file has to fail.
+//! message, or by both, and it may say which text of the file the error points at. A fault compiles,
+//! and then a test of the file has to fail.
 //!
 //! ```text
 //! //! case_x: E0277, "this type's operators do not include an order"
+//! //! case_z: "is there twice", at "Done"
 //! //! fault_y: fails when run
 //! ```
 
@@ -41,6 +43,8 @@ pub enum Fails {
     code: Option<String>,
     /// Words that the message has.
     words: Option<String>,
+    /// The text of the file that it points at.
+    at: Option<String>,
   },
   /// It compiles, and a test fails.
   Running,
@@ -66,6 +70,12 @@ pub fn cases(source: &str) -> Result<Vec<Case>, String> {
   {
     let silent = || format!("`{line}` does not say how it fails");
     let (name, how) = line.split_once(": ").ok_or_else(silent)?;
+    let (how, at) = match how.rsplit_once("at \"") {
+      Some((how, at)) if how.is_empty() || how.ends_with(", ") => {
+        (how, Some(at.strip_suffix('"').ok_or_else(silent)?))
+      }
+      _ => (how, None),
+    };
     let words = how
       .split_once('"')
       .and_then(|h| h.1.rsplit_once('"'))
@@ -80,7 +90,7 @@ pub fn cases(source: &str) -> Result<Vec<Case>, String> {
     let fails = match (name.starts_with("fault_"), how == "fails when run") {
       (true, true) => Fails::Running,
       (false, false) if code.is_some() || words.is_some() => {
-        Fails::Compiling(FailsCompiling::new(code, words))
+        Fails::Compiling(FailsCompiling::new(code, words, at.map(str::to_owned)))
       }
       _ => return Err(silent()),
     };
@@ -103,9 +113,33 @@ pub fn cases(source: &str) -> Result<Vec<Case>, String> {
   }
 }
 
+/// The errors in the compiler's answer, each with all its lines.
+fn errors(said: &str) -> Vec<&str> {
+  let (mut starts, mut at) = (vec![], 0);
+  for line in said.split_inclusive('\n') {
+    if line.starts_with("error") || line.starts_with("warning") {
+      starts.push(at);
+    }
+    at += line.len();
+  }
+  starts.push(at);
+  let all = starts.windows(2).map(|w| &said[w[0]..w[1]]);
+  all.filter(|e| e.starts_with("error")).collect()
+}
+
+/// What stands in the file where an error points: ` --> tests/a.rs:7:12`.
+fn pointed<'s>(error: &str, source: &'s str) -> Option<&'s str> {
+  let mut place = error.split_once("--> ")?.1.lines().next()?.rsplit(':');
+  let mut number = || place.next()?.parse::<usize>().ok()?.checked_sub(1);
+  let (column, line) = (number()?, number()?);
+  let line = source.lines().nth(line)?;
+  let (from, _) = line.char_indices().nth(column)?;
+  Some(&line[from..])
+}
+
 /// Whether the compiler's answer is the one that the header names.
-fn judge(case: &Case, compiled: bool, said: &str) -> Result<(), String> {
-  let Fails::Compiling(FailsCompiling { code, words }) = &case.fails else {
+fn judge(case: &Case, compiled: bool, said: &str, source: &str) -> Result<(), String> {
+  let Fails::Compiling(FailsCompiling { code, words, at }) = &case.fails else {
     return if compiled {
       Ok(())
     } else {
@@ -121,9 +155,21 @@ fn judge(case: &Case, compiled: bool, said: &str) -> Result<(), String> {
   {
     return Err(format!("the error is not {code}:\n{said}"));
   }
-  match words.as_ref().filter(|w| !said.contains(w.as_str())) {
-    Some(words) => Err(format!("the message has no \"{words}\":\n{said}")),
-    None => Ok(()),
+  if let Some(words) = words.as_ref().filter(|w| !said.contains(w.as_str())) {
+    return Err(format!("the message has no \"{words}\":\n{said}"));
+  }
+  let Some(at) = at else {
+    return Ok(());
+  };
+  let is_it = |e: &&str| {
+    let code = code.as_ref().map(|c| format!("error[{c}]"));
+    code.is_none_or(|c| e.starts_with(&c)) && words.as_ref().is_none_or(|w| e.contains(w.as_str()))
+  };
+  let mut places = errors(said).into_iter().filter(is_it);
+  if places.any(|e| pointed(e, source).is_some_and(|text| text.starts_with(at.as_str()))) {
+    Ok(())
+  } else {
+    Err(format!("the error does not point at \"{at}\":\n{said}"))
   }
 }
 
@@ -154,7 +200,8 @@ fn check_file(root: &Path, package: &str, file: &Path, report: &mut Report) -> i
       .wrong
       .push(format!("{package}/tests/{name}.rs, {case}: {why}"))
   };
-  let cases = match cases(&fs::read_to_string(file)?) {
+  let source = fs::read_to_string(file)?;
+  let cases = match cases(&source) {
     Ok(cases) if cases.is_empty() => return Ok(()),
     Ok(cases) => cases,
     Err(why) => {
@@ -173,7 +220,7 @@ fn check_file(root: &Path, package: &str, file: &Path, report: &mut Report) -> i
   for case in &cases {
     report.cases += 1;
     let built = build(root, package, &name, Some(case))?;
-    if let Err(why) = judge(case, built.compiled, &built.said) {
+    if let Err(why) = judge(case, built.compiled, &built.said, &source) {
       wrong(&case.name, why);
     } else if case.fails == Fails::Running {
       let Some(program) = built.program else {

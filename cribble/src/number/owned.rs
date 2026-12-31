@@ -229,7 +229,8 @@ impl<A: Allocator> fmt::Debug for NumberBuf<A> {
 }
 
 /// Why a text is no number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(view = copy)]
 #[non_exhaustive]
 pub enum BadNumber {
   /// Not plain decimal text.
@@ -259,7 +260,8 @@ impl fmt::Display for BadNumber {
 impl core::error::Error for BadNumber {}
 
 /// Where an operand lies among the values that can be stored. There is no fifth place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(view = none, unwrap, try_unwrap)]
 pub enum Fit<T> {
   /// It can be stored.
   Exact(T),

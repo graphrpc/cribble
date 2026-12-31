@@ -1,4 +1,51 @@
 use crate::*;
+use core::marker::PhantomData;
+
+#[test]
+fn a_type_over_another_has_the_operators_of_its_inside_or_fewer() {
+  use kind::{Number, Text};
+  use ops::*;
+  type Pattern = Ops<true, true, true, false, true>;
+
+  struct Of<K, O>(PhantomData<(K, O)>);
+
+  impl<K: Kind, O: OpsOn<K>> Scalar for Of<K, O> {
+    type Value = ();
+    type Kind = K;
+    type Ops = O;
+
+    fn lower(_: &()) -> K::Ref<'_> {
+      unreachable!("there is no value")
+    }
+  }
+
+  fn may<K: Kind, O: OpsOn<K>, In: OpsOn<K>>() -> bool {
+    std::panic::catch_unwind(fewer::<Of<K, O>, Of<K, In>>).is_ok()
+  }
+
+  assert_eq!(
+    [
+      may::<Text, Opaque, Opaque>(),
+      may::<Text, Opaque, Pattern>(),
+      may::<Text, Equal, Ordered>(),
+      may::<Text, Pattern, Pattern>(),
+      may::<Number, Flags, Flags>(),
+      may::<Number, Equal, Flags>()
+    ],
+    [true; 6]
+  );
+  // each lacks one: equality, an order, text, regular expressions, bits
+  assert_eq!(
+    [
+      may::<Text, Equal, Opaque>(),
+      may::<Text, Ordered, Equal>(),
+      may::<Text, Textual, Ordered>(),
+      may::<Text, Pattern, Textual>(),
+      may::<Number, Flags, Equal>()
+    ],
+    [false; 5]
+  );
+}
 
 #[test]
 fn an_operator_exists_or_not_for_the_program_as_for_the_compiler() {
@@ -15,7 +62,8 @@ fn an_operator_exists_or_not_for_the_program_as_for_the_compiler() {
       set::<kind::Text, ops::Ordered>(),
       set::<kind::Text, ops::Textual>(),
       set::<kind::Text, Pattern>(),
-      set::<kind::Number, ops::Flags>()
+      set::<kind::Number, ops::Flags>(),
+      set::<kind::Octet, ops::Flags>()
     ],
     [
       [false; 5],
@@ -23,6 +71,7 @@ fn an_operator_exists_or_not_for_the_program_as_for_the_compiler() {
       [true, true, false, false, false],
       [true, true, true, false, false],
       [true, true, true, false, true],
+      [true, false, false, true, false],
       [true, false, false, true, false]
     ]
   );

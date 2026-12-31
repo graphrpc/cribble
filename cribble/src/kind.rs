@@ -1,5 +1,9 @@
 //! The kinds of values. The set is closed, so every backend knows them all.
-use crate::{Nanos, Number as Lent, ValueRef, sealed::Sealed};
+use crate::{
+  Nanos, Number as Lent, ValueRef,
+  layers::{self, Apart, Joined},
+  sealed::Sealed,
+};
 use core::fmt;
 use vitrina::View;
 
@@ -10,6 +14,10 @@ pub trait Kind: Sealed + 'static {
 
   /// Its name when the program runs.
   const NAME: KindName;
+
+  /// What packvec's vector of such scalars is.
+  #[doc(hidden)]
+  type Packed: layers::Packed;
 }
 
 /// A kind, when the program runs.
@@ -45,7 +53,7 @@ impl fmt::Display for KindName {
 }
 
 macro_rules! kinds {
-  ($($(#[$doc:meta])* $k:ident: $r:ty, $n:ident;)*) => { $(
+  ($($(#[$doc:meta])* $k:ident: $r:ty, $n:ident, $packed:ident;)*) => { $(
     $(#[$doc])*
     #[derive(Clone, Copy, Debug)]
     pub enum $k {}
@@ -53,23 +61,24 @@ macro_rules! kinds {
     impl Kind for $k {
       type Ref<'a> = $r;
       const NAME: KindName = KindName::$n;
+      type Packed = $packed;
     }
   )* };
 }
 
 kinds! {
   /// `true` and `false`.
-  Bool: bool, Bool;
+  Bool: bool, Bool, Apart;
   /// An integer or a decimal, of any width.
-  Number: Lent<'a>, Number;
+  Number: Lent<'a>, Number, Apart;
   /// `u8`, and no other type: to a backend it is a number. Its packed vector is bytes.
-  Octet: u8, Number;
+  Octet: u8, Number, Joined;
   /// A binary64.
-  Float: f64, Float;
+  Float: f64, Float, Apart;
   /// Text, compared by its UTF-8 bytes.
-  Text: &'a str, Text;
+  Text: &'a str, Text, Apart;
   /// Bytes.
-  Bytes: &'a [u8], Bytes;
+  Bytes: &'a [u8], Bytes, Apart;
   /// An instant.
-  Time: Nanos, Time;
+  Time: Nanos, Time, Apart;
 }

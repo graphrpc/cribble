@@ -8,7 +8,7 @@ use crate::{
 /// Equal values lower alike, unequal ones do not, and an order is kept.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` is no scalar",
-  note = "derive `Scalar` for your own type; for a foreign one write a codec, a type of your own that implements `Scalar`",
+  note = "derive `Scalar` for your own type; for a foreign one write a codec, a type of your own that implements `Scalar`, and name it: `#[cribble(as = Codec)]`",
   note = "a collection is asked through its elements: `any`, `all`, `has`"
 )]
 pub trait Scalar {

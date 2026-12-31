@@ -15,7 +15,7 @@ pub struct Holds(
 /// The inside of a [`Holds`], for whoever chooses a column.
 #[vitrina::variants(suffix = Form, view(view = copy, new(const, vis = pub(crate)), get(const, attrs(inline))))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum HoldsForm {
   /// The type does not say.

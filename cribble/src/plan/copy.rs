@@ -3,18 +3,13 @@ use super::*;
 use crate::memory::copied;
 
 impl<A: Allocator + Clone> Plan<A> {
-  /// The same in another memory. `by` makes the context anew: only whoever knows its type can.
-  pub(crate) fn copy_in<B: Allocator + Clone>(
-    &self,
-    alloc: &B,
-    by: impl FnOnce(&dyn Any) -> Result<Option<Context<B>>, OutOfMemory>,
-  ) -> Result<Plan<B>, OutOfMemory> {
+  /// The same in another memory.
+  pub(crate) fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Plan<B>, OutOfMemory> {
     // each field by its name: one that comes later is not left out in silence
     let Self {
       meta,
       links,
       factor,
-      by: from,
       guards,
       scope,
       filter,
@@ -25,15 +20,9 @@ impl<A: Allocator + Clone> Plan<A> {
       with,
     } = self;
     Ok(Plan {
-      meta: *meta,
+      meta,
       links: copied(links, |link| Ok(*link), alloc)?,
       factor: *factor,
-      by: match from {
-        By::Unsaid => By::Unsaid,
-        By::Waived(why) => By::Waived(*why),
-        // a context of another type than the entity's word is none
-        By::Context(from) => by(from.get())?.map_or(By::Unsaid, By::Context),
-      },
       guards: Guards {
         entries: copied(&guards.entries, |entry| entry.copy_in(alloc), alloc)?,
       },

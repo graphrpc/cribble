@@ -33,7 +33,8 @@ impl fmt::Debug for Nanos {
 /// Two are compared by value: numbers whatever their width and scale, -0.0 as 0.0, NaN as itself
 /// and above every other float, text and bytes by their bytes. Values of two kinds are neither
 /// equal nor ordered.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, View)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum ValueRef<'a> {
   /// A bool.
@@ -146,7 +147,7 @@ impl From<Nanos> for ValueRef<'_> {
 /// Why a value is none of a type's. It says what was wanted, and never the value.
 #[vitrina::variants(prefix = Bad, view(view = copy, new(const), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum BadValue {
   /// Another kind than the type's.

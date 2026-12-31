@@ -1,10 +1,11 @@
 use super::*;
 use crate::{
-  Filter,
+  Filter, Meta,
   fixture::entities::*,
   guard::{NeedsGuard, Ready},
+  plan::Guard,
 };
-use std::thread;
+use std::{alloc::Global, sync::Arc, thread};
 
 /// A filter is a request, and what comes out can be read only once its guard is given.
 #[test]
@@ -19,12 +20,43 @@ fn a_query_says_by_its_type_whether_its_guard_is_there() {
   assert_eq!(query.entities().count(), 1);
 }
 
-/// It can be sent to another thread, and kept there, whatever its entity is made of.
+/// It can be sent to another thread, and kept there, whatever its entity is made of: that depends on
+/// its context alone.
 #[test]
-fn a_query_asks_nothing_of_its_entity() {
+fn a_query_with_an_ordinary_context_goes_to_another_thread() {
   fn of<T: Clone + Send + Sync + 'static>() {}
-  type Raw = *const u8;
-  of::<Checked<Raw, Raw>>()
+  fn guarded<E: Entity<Guarding = NeedsGuard<Viewer>>>() {
+    of::<Checked<E, NeedsGuard<Viewer>>>();
+    of::<Checked<E>>();
+    of::<Checked<E, Ready, Arc<Global>>>()
+  }
+  fn unguarded<E: Entity<Guarding = Ready>>() {
+    of::<Checked<E>>()
+  }
+  guarded::<Issue>();
+  unguarded::<Label>();
+}
+
+/// The context, or why there is none, goes with every copy: a later condition reaches rows that need a
+/// guard too.
+#[test]
+fn whatever_a_query_was_given_stays_with_it() {
+  let settings = Settings::new();
+  let query = || {
+    let gate = Gate::untrusted(&settings);
+    gate.check(Issue::NO.eq(1)).unwrap()
+  };
+  let given = query().guard(&Viewer { tenant: 1 }).unwrap();
+  let waived = query().without_guard("a job").unwrap();
+  for (query, waives) in [(given, false), (waived, true)] {
+    let copies = [query.clone(), query.copy_in(Global).unwrap(), query];
+    for query in copies {
+      let query = query.narrow(Issue::PROJECT.is_found()).unwrap();
+      let guard = query.plan().guards().of(Meta::of::<Project>());
+      assert_eq!(matches!(guard, Ok(Guard::Waived("a job"))), waives);
+      assert_eq!(matches!(guard, Ok(Guard::By(_))), !waives)
+    }
+  }
 }
 
 /// What goes over a tree calls itself for each group and each scope. Here they are as deep as the

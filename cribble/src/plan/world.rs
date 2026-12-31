@@ -9,7 +9,7 @@ use crate::{
   path::Hop,
   request::Request,
 };
-use std::{collections::BTreeMap, format, string::String, vec};
+use std::{boxed::Box, collections::BTreeMap, format, string::String, vec};
 
 /// A random condition, and what it is made of.
 pub(crate) struct Case {
@@ -112,7 +112,7 @@ fn passes(
     v => v,
   };
   match (op, v, operands) {
-    (Op::In, v, of) => of.iter().any(|one| *one == v),
+    (Op::In, v, of) => of.contains(&v),
     (Op::Range, v, _) => {
       let low = match ends.0 {
         Bound::Included(end) => v >= end,
@@ -580,7 +580,7 @@ fn whole(cell: Cell<'_>, of: &'static Meta, at: Steps) -> Vec<String> {
     all.push(match cell {
       Cell::Value(ValueRef::Number(n)) => format!("{:?}", n.integer()),
       Cell::Value(ValueRef::Text(v)) => format!("{v:?}"),
-      _ => format!("-"),
+      _ => String::from("-"),
     });
     matches!(cell, Cell::Row(_))
   });

@@ -7,7 +7,7 @@ mod tests;
 /// What a field holds, over the parameters of its input. A parameter is never null in a field, wherever it stands.
 #[vitrina::variants(suffix = Of, view(view = copy, new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Of {
   /// The parameter of that place.

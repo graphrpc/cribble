@@ -431,7 +431,7 @@ pub struct Anywhere;
 
 pub struct Inside<By>(PhantomData<fn() -> By>);
 
-pub trait Stands<T> {
+pub trait Stands<T>: GuardWord {
   const STANDING: Standing;
 }
 
@@ -447,8 +447,29 @@ impl<T, By> Stands<T> for Inside<By> {
   const STANDING: Standing = Standing::Composite;
 }
 
-impl<T: Guarded<By = By>, By: Clone + Send + Sync + 'static> Stands<T> for NeedsGuard<By> {
+impl<T: Guarded<By = By>, By: Clone + 'static> Stands<T> for NeedsGuard<By> {
   const STANDING: Standing = Standing::By(|by| by.downcast_ref::<By>().map(|by| T::guard(by).0));
+}
+
+/// What a query keeps for its guards. It stands on the word itself: beside `OfRows`, which `Entity` asks for, the compiler would not see which type it is.
+pub trait GuardWord {
+  type Context: Clone + 'static;
+}
+
+impl GuardWord for Ready {
+  type Context = ();
+}
+
+impl GuardWord for Anywhere {
+  type Context = ();
+}
+
+impl<By> GuardWord for Inside<By> {
+  type Context = ();
+}
+
+impl<By: Clone + 'static> GuardWord for NeedsGuard<By> {
+  type Context = By;
 }
 
 pub trait OfRows {}
@@ -472,7 +493,7 @@ pub trait Entity: Members<Guarding: OfRows> {
 pub trait Composite: Members {}
 
 pub trait Guarded: Entity<Guarding = NeedsGuard<Self::By>> {
-  type By: Clone + Send + Sync + 'static;
+  type By: Clone + 'static;
 
   fn guard(by: &Self::By) -> Filter<Self>;
 }
@@ -1162,37 +1183,37 @@ pub enum Kept {
 }
 
 /// What the guards are made from: the query's own copy of the context, so that a condition which comes later needs none; or a waiver, for whatever it reaches too.
-pub enum By {
+#[derive(Clone)]
+pub enum By<C> {
   Unsaid,
-  Context(Box<dyn Held>),
+  Context(C),
   Waived(&'static str),
 }
 
-impl Clone for By {
-  fn clone(&self) -> Self {
+impl<C: 'static> By<C> {
+  /// Without its type, for the functions that make the guards.
+  fn erased(&self) -> By<&dyn Any> {
     match self {
       By::Unsaid => By::Unsaid,
-      By::Context(b) => By::Context((**b).held_again()),
-      By::Waived(w) => By::Waived(w),
+      By::Context(by) => By::Context(by),
+      By::Waived(why) => By::Waived(why),
+    }
+  }
+
+  /// For a query on another entity: a relation leads to one of the same context, or to one that needs none.
+  fn again<D: Clone + 'static>(&self) -> By<D> {
+    match self.erased() {
+      By::Unsaid => By::Unsaid,
+      By::Context(by) => by
+        .downcast_ref()
+        .map_or(By::Unsaid, |by: &D| By::Context(by.clone())),
+      By::Waived(why) => By::Waived(why),
     }
   }
 }
 
-pub trait Held: Send + Sync {
-  fn as_context(&self) -> &dyn Any;
-
-  fn held_again(&self) -> Box<dyn Held>;
-}
-
-impl<T: Clone + Send + Sync + 'static> Held for T {
-  fn as_context(&self) -> &dyn Any {
-    self
-  }
-
-  fn held_again(&self) -> Box<dyn Held> {
-    Box::new(self.clone())
-  }
-} // it is on every type, so its names are nobody else's
+/// What a query on that entity keeps for its guards.
+type ContextOf<E> = <<E as Members>::Guarding as GuardWord>::Context;
 
 #[derive(Clone)]
 pub struct Key {
@@ -1207,7 +1228,6 @@ pub struct Key {
 pub struct Plan {
   meta: &'static Meta,
   links: Vec<Reach>,
-  by: By,
   guards: Vec<Entry>,
   scope: Vec<Node>,
   filter: Vec<Node>,
@@ -1215,15 +1235,17 @@ pub struct Plan {
   with: Vec<Key>,
 }
 
-pub struct Checked<E, G = Ready> {
+pub struct Checked<E: Entity, G = Ready> {
   plan: Plan,
+  by: By<ContextOf<E>>,
   of: PhantomData<fn() -> (E, G)>,
 }
 
-impl<E, G> Clone for Checked<E, G> {
+impl<E: Entity, G> Clone for Checked<E, G> {
   fn clone(&self) -> Self {
     Checked {
       plan: self.plan.clone(),
+      by: self.by.clone(),
       of: PhantomData,
     }
   }
@@ -1829,13 +1851,13 @@ mod gate {
         plan: Plan {
           meta: m,
           links,
-          by: By::Unsaid,
           guards: vec![],
           scope: vec![],
           filter,
           order,
           with,
         },
+        by: By::Unsaid,
         of: PhantomData,
       })
     }
@@ -1886,8 +1908,8 @@ mod gate {
 
     /// Afterwards there is one entry for each guarded entity that the plan reads, and no other. An entry that is there stays. Before the guard there is nothing
     /// to make one from; who reads asks for the entries, and finds none.
-    fn fill(&mut self) -> Result<(), Rejection> {
-      if let By::Unsaid = self.by {
+    fn fill(&mut self, by: By<&dyn Any>) -> Result<(), Rejection> {
+      if let By::Unsaid = by {
         return Ok(());
       }
       let read = self.reads();
@@ -1896,10 +1918,9 @@ mod gate {
         if let Standing::By(make) = m.standing
           && !self.guards.iter().any(|g| same(g.of, m))
         {
-          let by = match &self.by {
+          let by = match by {
             By::Context(by) => {
-              let said =
-                make((**by).as_context()).ok_or(Rejection::OtherContext { entity: m.name })?;
+              let said = make(by).ok_or(Rejection::OtherContext { entity: m.name })?;
               Kept::Guard(self.walk(&said, m, false, false)?)
             }
             By::Waived(why) => Kept::Waived(why),
@@ -1935,34 +1956,32 @@ mod gate {
       let new = self.plan.walk(&f.0, Meta::of::<E>(), false, false)?;
       self.plan.scope.extend(new);
       if cfg!(not(fault_guards_of_the_filter_alone)) {
-        self.plan.fill()?
+        self.plan.fill(self.by.erased())?
       }
       Ok(self)
     }
   }
 
-  impl<E: Entity<Guarding = NeedsGuard<B>>, B: Clone + Send + Sync + 'static>
-    Checked<E, NeedsGuard<B>>
-  {
+  impl<E: Entity<Guarding = NeedsGuard<B>>, B: Clone + 'static> Checked<E, NeedsGuard<B>> {
     /// Puts into the plan the guard of every entity that it reads: through its filter, its order, and the related members it wants.
     pub fn guard(mut self, by: &B) -> Result<Checked<E>, Rejection> {
-      self.plan.by = By::Context(Box::new(by.clone()));
-      self.plan.fill()?;
+      self.plan.fill(By::Context(by))?;
       Ok(Checked {
         plan: self.plan,
+        by: By::Context(by.clone()),
         of: PhantomData,
       })
     }
 
     /// Every guard of this query is waived, in plain view, with its reason: of what it reads now, and of what a later condition reaches.
     pub fn without_guard(mut self, why: &'static str) -> Checked<E> {
-      self.plan.by = By::Waived(why);
       self
         .plan
-        .fill()
+        .fill(By::Waived(why))
         .expect("nothing is made, so nothing can fail");
       Checked {
         plan: self.plan,
+        by: By::Waived(why),
         of: PhantomData,
       }
     }
@@ -2101,7 +2120,6 @@ mod gate {
       let mut plan = Plan {
         meta: Meta::of::<T>(),
         links: test.plan.links.clone(),
-        by: self.plan.by.clone(),
         guards: self.plan.guards.clone(),
         scope: vec![],
         filter,
@@ -2126,6 +2144,7 @@ mod gate {
       }
       Ok(Checked {
         plan,
+        by: self.by.again(),
         of: PhantomData,
       })
     }
@@ -2152,10 +2171,11 @@ mod gate {
       }
       plan.filter.splice(at..end, new);
       if cfg!(not(fault_guards_of_the_filter_alone)) {
-        plan.fill()?
+        plan.fill(self.by.erased())?
       }
       Ok(Checked {
         plan,
+        by: self.by.clone(),
         of: PhantomData,
       })
     }
@@ -4458,7 +4478,7 @@ fn names(me: &Viewer) {
   println!(
     "  from an unguarded holder, a guarded target: NoGuard; from a holder of another context: OtherContext, by `guard` and by `narrow`"
   );
-  // a query is `Clone + Send + Sync + 'static` with its context inside
+  // a query is `Clone + Send + Sync + 'static` with such a context inside
   fn keeps<T: Clone + Send + Sync + 'static>(_: &T) {}
   keeps(
     &gate
@@ -4614,7 +4634,7 @@ impl<E> std::fmt::Debug for Matcher<'_, '_, E> {
   }
 }
 
-impl<E, G> std::fmt::Debug for Checked<E, G> {
+impl<E: Entity, G> std::fmt::Debug for Checked<E, G> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.write_str("Checked")
   }

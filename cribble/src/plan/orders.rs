@@ -12,7 +12,7 @@ use crate::{
   reach::member,
 };
 use core::cmp::Ordering;
-use std::{collections::BTreeSet, format, string::String, vec};
+use std::{boxed::Box, collections::BTreeSet, format, string::String, vec};
 
 /// How often a law is tried: more often where `TIMES` says so.
 pub(super) fn times() -> usize {

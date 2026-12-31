@@ -78,3 +78,79 @@ fn a_borrowed_value_crosses_threads() {
     size_of::<ValueRef<'_>>()
   );
 }
+
+#[test]
+fn a_value_and_its_error_say_their_variant_without_showing_values() {
+  let text = ValueRef::Text("s3cret");
+  assert!(text.is_text() && !text.is_bool());
+  assert!(ValueRef::Bool(true).is_bool());
+  assert!(ValueRef::Number(Number::int(7)).is_number());
+  assert!(ValueRef::Float(1.5).is_float());
+  assert!(ValueRef::Bytes(b"a").is_bytes());
+  assert!(ValueRef::Time(Nanos::new(1)).is_time());
+  assert_eq!(text.unwrap_text(), "s3cret");
+  assert_eq!(text.try_unwrap_bool(), Err(text));
+
+  let panic_text = |f: fn()| {
+    let err = std::panic::catch_unwind(f).unwrap_err();
+    err
+      .downcast_ref::<&str>()
+      .map(|s| std::string::String::from(*s))
+      .or_else(|| err.downcast_ref::<std::string::String>().cloned())
+      .unwrap()
+  };
+  let cases: [(fn(), &str, &str); 6] = [
+    (
+      || {
+        let _ = ValueRef::Bool(true).unwrap_text();
+      },
+      "Bool",
+      "true",
+    ),
+    (
+      || {
+        let _ = ValueRef::Number(Number::int(77777)).unwrap_text();
+      },
+      "Number",
+      "77777",
+    ),
+    (
+      || {
+        let _ = ValueRef::Float(77777.0).unwrap_bool();
+      },
+      "Float",
+      "77777",
+    ),
+    (
+      || {
+        let _ = ValueRef::Text("s3cret").unwrap_bool();
+      },
+      "Text",
+      "s3cret",
+    ),
+    (
+      || {
+        let _ = ValueRef::Bytes(b"s3cret").unwrap_bool();
+      },
+      "Bytes",
+      "s3cret",
+    ),
+    (
+      || {
+        let _ = ValueRef::Time(Nanos::new(77777)).unwrap_bool();
+      },
+      "Time",
+      "77777",
+    ),
+  ];
+  for (f, variant, secret) in cases {
+    let msg = panic_text(f);
+    assert!(msg.contains(variant) && !msg.contains(secret), "{msg}");
+  }
+
+  let form = BadValue::Form("32 bytes");
+  assert!(form.is_form() && !form.is_range());
+  assert!(BadValue::Range.is_range() && BadValue::Finer.is_finer());
+  assert_eq!(form.unwrap_form(), "32 bytes");
+  assert_eq!(BadValue::Range.try_unwrap_form(), Err(BadValue::Range));
+}

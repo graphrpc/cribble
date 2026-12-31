@@ -1,0 +1,233 @@
+//! What a generator writes out of models. The items lie in `generated/`, so that a change of them is
+//! read like any other, and `generated.rs` uses them.
+//! `CRIBBLE_BLESS=1 cargo test -p cribble-testkit --test generator` writes them anew.
+
+use cribble_codegen::{members, scalar_enum, scalar_newtype};
+use cribble_model::{
+  Access, AllocatorParam, BackTie, CatchAll, EnumModel, EnumValue, Flag, Guarding, JoinTie, Member,
+  MethodsAccess, Model, NewtypeModel, NullPlace, Ops, Options, Pair, PolicyWord, ReferenceTie,
+  ReferencesTie, Relation, Store, Tie, Words,
+};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use std::{env, fs, path::Path};
+
+fn scalars() -> TokenStream {
+  let options = Options::new();
+  let of = "crate::rows";
+  let memory = || AllocatorParam::new("A", "::std::alloc::Global");
+  let state = EnumModel::new(
+    "state",
+    of,
+    vec![
+      EnumValue::new("Todo").with_was(vec!["open".into()]),
+      EnumValue::new("Done"),
+    ],
+  );
+  let level = EnumModel::new("Level", of, vec![EnumValue::new("Low").with_number(1)])
+    .with_store(Store::Number)
+    .with_ops(Ops::Ordered)
+    .with_unknown(CatchAll::new("Other", "u32"));
+  let sort = EnumModel::new("Sort", of, vec![EnumValue::new("Bug")])
+    .with_store(Store::Name)
+    .with_unknown(CatchAll::new("Other", "::packvec::Utf8Bytes<A>"))
+    .with_allocator(memory());
+  let enums = [state.with_rust("State"), level, sort];
+  let newtypes = [
+    NewtypeModel::new("UserId", of, "i64").with_ops(Ops::Equal),
+    NewtypeModel::new("Digest", of, "[u8; 4]")
+      .with_field("bytes")
+      .with_words(Words::Bytes)
+      .with_skipped(vec!["seen".into()]),
+    NewtypeModel::new("Nick", of, "::packvec::Utf8Bytes<A>")
+      .with_borrows_inner(true)
+      .with_allocator(memory()),
+    NewtypeModel::new("Rights", of, "u32")
+      .with_flags(vec![Flag::new("READ", 1), Flag::new("ADMIN", 0x40)]),
+  ];
+  let enums = enums.iter().map(|m| scalar_enum(m, &options).unwrap());
+  let newtypes = newtypes
+    .iter()
+    .map(|m| scalar_newtype(m, &options).unwrap());
+  enums.chain(newtypes).map(TokenStream::from).collect()
+}
+
+fn rows() -> TokenStream {
+  let of = "crate::rows";
+  let (id, text) = (
+    |name: &str| Member::new(name, "i64"),
+    "::std::string::String",
+  );
+  let refers = |name: &str, to: &str, by: &[&str]| {
+    let by = by.iter().map(|m| (*m).to_owned()).collect();
+    let target = format!("{of}::{to}");
+    Relation::new(name, to, target, Tie::Reference(ReferenceTie::new(by)))
+  };
+  let name = Member::new("name", text)
+    .with_doc("What people call it.")
+    .with_was(vec!["title".into()])
+    .with_max(80);
+  let project = Model::entity("Project", of, &["id"], Guarding::Unguarded)
+    .with_members(vec![id("id"), name])
+    .with_unique(vec![vec!["name".into()]]);
+  let layer = |words| Words::Nullable(Box::new(words));
+  let hash = Member::new("hash", "::core::option::Option<::std::vec::Vec<u8>>")
+    .with_words(layer(Words::Bytes))
+    .with_policy(PolicyWord::Restricted)
+    .with_nulls(NullPlace::Last);
+  let around = JoinTie::new(vec![Pair::new("project_id", "IssueFields::PROJECT_ID")]);
+  let issue = Model::entity("Issue", of, &["project_id", "no"], Guarding::Guarded)
+    .with_was(vec!["Ticket".into()])
+    .with_revision(2)
+    .with_members(vec![
+      id("project_id"),
+      id("no"),
+      Member::new("parent_no", "::core::option::Option<i64>"),
+      hash,
+      Member::new("also_in", "::std::vec::Vec<i64>"),
+      Member::new("stay", "crate::rows::Stay"),
+    ])
+    .with_relations(vec![
+      refers("project", "Project", &["project_id"]).with_doc("Where it is worked on."),
+      refers("parent", "Issue", &["project_id", "parent_no"]),
+      Relation::new(
+        "others",
+        "Project",
+        "crate::rows::Project",
+        Tie::References(ReferencesTie::new("also_in")),
+      ),
+      Relation::new("around", "Issue", "crate::rows::Issue", Tie::Join(around))
+        .with_policy(PolicyWord::Open),
+      Relation::new(
+        "parts",
+        "Issue",
+        "crate::rows::Issue",
+        Tie::Back(BackTie::new("IssueFields::PARENT")),
+      ),
+    ]);
+  let read = |name: &str| id(name).with_access(Access::Methods(MethodsAccess::new(name)));
+  let stay = Model::composite("Stay", of, Ops::Ordered)
+    .with_members(vec![read("start"), read("end")])
+    .with_range("start", "end");
+  let note = Model::composite("Note", of, Ops::Opaque)
+    .with_members(vec![Member::new("text", "::packvec::Utf8Bytes<A>")])
+    .with_allocator(AllocatorParam::new("A", "::std::alloc::Global"));
+  let options = Options::new();
+  let all = [project, issue, stay, note];
+  let all = all.iter().map(|m| members(m, &options).unwrap());
+  all.map(TokenStream::from).collect()
+}
+
+/// The items as a reader wants them: a line for each statement, each arm of a `match` and each brace.
+fn lines(tokens: TokenStream, indent: usize, out: &mut String) {
+  let mut line = TokenStream::new();
+  let (mut has_arrow, mut depth) = (false, 0);
+  for tree in tokens {
+    match &tree {
+      TokenTree::Group(of) if of.delimiter() == Delimiter::Brace && of.stream().is_empty() => {
+        write(&mut line, " {}", indent, out);
+        continue;
+      }
+      TokenTree::Group(of) if of.delimiter() == Delimiter::Brace => {
+        write(&mut line, " {", indent, out);
+        lines(of.stream(), indent + 2, out);
+        out.push_str(&format!("{:indent$}}}\n", ""));
+        has_arrow = false;
+        continue;
+      }
+      // what ends a block stands behind it
+      TokenTree::Punct(p) if line.is_empty() && matches!(p.as_char(), ',' | ';') => {
+        out.pop();
+        out.push(p.as_char());
+        out.push('\n');
+        continue;
+      }
+      _ => {}
+    }
+    let ends = match &tree {
+      TokenTree::Punct(p) => match p.as_char() {
+        ';' => true,
+        ',' => has_arrow && depth == 0,
+        '<' => {
+          depth += 1;
+          false
+        }
+        // the head of an arrow ends no list of types
+        '>' if !line.to_string().ends_with(['=', '-']) => {
+          depth -= 1;
+          false
+        }
+        _ => false,
+      },
+      _ => false,
+    };
+    line.extend([tree]);
+    has_arrow |= line.to_string().ends_with("=>");
+    if ends {
+      write(&mut line, "", indent, out);
+      has_arrow = false;
+    }
+  }
+  if !line.is_empty() {
+    write(&mut line, "", indent, out);
+  }
+}
+
+fn write(line: &mut TokenStream, end: &str, indent: usize, out: &mut String) {
+  let mut text = std::mem::take(line).to_string();
+  // a path that begins at a crate keeps the blank before it
+  for root in ["cribble", "core", "std", "packvec"] {
+    text = text.replace(&format!(":: {root} "), &format!("\u{1}{root} "));
+  }
+  for (wide, tight) in [
+    (" :: ", "::"),
+    (" . ", "."),
+    (" ?", "?"),
+    ("? .", "?."),
+    (" ;", ";"),
+    (" ,", ","),
+    (" :", ":"),
+    ("& ", "&"),
+    ("&&", "&& "),
+    (" = < ", " = \u{2}"),
+    (", < ", ", \u{2}"),
+    (" << ", "<\u{2}"),
+    (" -> < ", " -> \u{2}"),
+    (": < ", ": \u{2}"),
+    ("Result < ", "Result\u{2}"),
+    ("# [", "#["),
+    (" (", "("),
+    ("=(", "= ("),
+    (":(", ": ("),
+    (" < ", "<"),
+    ("< ", "<"),
+    (" >", ">"),
+    ("] ", "]\n"),
+    ("\u{1}", "::"),
+    ("\u{2}", "<"),
+  ] {
+    text = text.replace(wide, tight);
+  }
+  let text = text.replace('\n', &format!("\n{:indent$}", ""));
+  out.push_str(&format!("{:indent$}{text}{end}\n", ""));
+}
+
+#[test]
+fn the_file_is_what_the_models_give() {
+  for (name, items) in [("scalars.rs", scalars()), ("rows.rs", rows())] {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("tests/generated")
+      .join(name);
+    let mut now = String::new();
+    lines(items, 0, &mut now);
+    if env::var_os("CRIBBLE_BLESS").is_some() {
+      fs::write(&file, &now).unwrap();
+    }
+    let kept = fs::read_to_string(&file).unwrap();
+    let other = kept.lines().zip(now.lines()).position(|(a, b)| a != b);
+    assert!(
+      kept == now,
+      "the items in {name} changed, at line {:?}: the head of this file says how they are written anew",
+      other.map(|i| i + 1)
+    );
+  }
+}

@@ -78,8 +78,8 @@ impl EnumMeta {
     }
   }
 
-  /// Stored by number: each value has one, and no two the same; the names differ as well. Nothing
-  /// here looks for a twin: of two alike the first is read, and the second never.
+  /// Stored by number: each value has one, and no two the same; the names differ too, in more than
+  /// ASCII case. Nothing here looks for a twin: of two alike the first is read, and the second never.
   pub const fn by_number(name: &'static str, values: &'static [EnumValue]) -> Self {
     let mut i = 0;
     while i < values.len() {
@@ -131,9 +131,8 @@ impl EnumMeta {
 
   /// What an input means: by its name too, and that in any ASCII case.
   ///
-  /// Where a catch-all holds names it is read exactly: `Done` is a name of its own there, and were it
-  /// read as `done`, no input could reach the rows that hold `Done`. A catch-all of numbers holds no
-  /// name, so nothing else can be meant.
+  /// One that is stored by name beside a catch-all is read exactly: `Done` is a name of its own there,
+  /// and were it read as `done`, no input could reach the rows that hold `Done`.
   pub fn read<'a>(&'static self, v: ValueRef<'a>) -> Result<Meant<'a>, BadValue> {
     self.meant(v, true)
   }
@@ -143,11 +142,10 @@ impl EnumMeta {
     match v {
       ValueRef::Text(name) if wide || !self.by_number => {
         let exact = self.values.iter().position(|v| v.name == name);
+        let folds = wide && (!self.open || self.by_number);
         let folded = || {
-          self
-            .values
-            .iter()
-            .position(|v| wide && !self.free && v.name.eq_ignore_ascii_case(name))
+          let same = |v: &EnumValue| folds && v.name.eq_ignore_ascii_case(name);
+          self.values.iter().position(same)
         };
         match exact.or_else(folded) {
           Some(i) => Ok(Meant::Value(i)),
@@ -182,7 +180,8 @@ impl EnumMeta {
 }
 
 /// What a value means to an enum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(view = copy, unwrap, try_unwrap)]
 pub enum Meant<'a> {
   /// The value at that place.
   Value(usize),
@@ -191,7 +190,10 @@ pub enum Meant<'a> {
 }
 
 /// What a catch-all holds.
-#[derive(Clone, Copy, PartialEq, Eq)]
+///
+/// What a derive writes matches these two and no others, so there will be no third.
+#[derive(Clone, Copy, PartialEq, Eq, View)]
+#[view(view = copy, unwrap, try_unwrap)]
 pub enum Held<'a> {
   /// A number.
   Number(u32),

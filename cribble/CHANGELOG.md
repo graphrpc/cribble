@@ -7,6 +7,7 @@
 - Requests, and what a service brings for them: a policy, what its backend answers, a seal for its page tokens.
 - The order of a list, which leaves no two rows level, and page tokens, which hold a row's place in it. One place has one token, and an order says how long its tokens can be.
 - A page goes one way by its type: `Take::first` offers `after`, and `Take::last` offers `before`. What a client says of a page is a `Paging`, and `Gate::read_page` makes a page of it.
+- Every public enum offers `is_<variant>`, with `unwrap_<variant>` and `try_unwrap_<variant>` where a variant holds a value.
 - Values in the memory of a caller's allocator: `LiftIn` makes them there, and `OutOfMemory` says that no room was left.
 - Filters and requests ask before they grow: one that found no room says `OutOfMemory`, and is never a shorter one.
 - Filters in the memory of a caller's allocator: `within` on a path or a relation names it, and `copy_in` takes a filter into another.
@@ -16,9 +17,15 @@
 - A limit is said before the memory for what it forbids: for a page that is too long, the last node of a filter, each part of a key or a range, and a stretch that is a step too deep. Such a stretch no longer panics.
 - A group counts the filters that it is given, and ends with the first `None` of an iterator.
 - A scale is a `u16` everywhere, as in the bytes of a decimal: `Number::over`, `Holds::decimal`, and what they give back. `NumberBuf::parse` says `BadNumber::Digits` for more digits after the point.
-- An enum whose catch-all holds a number is read in any ASCII case, like one without a catch-all.
+- An input may write a value of an enum in any ASCII case. An enum that is stored by name beside a catch-all is read as it is written: there every spelling is a name of its own.
 - A comparison of numbers takes at most 32 KiB of the stack, and the size of a number of any count of limbs does not overflow.
 - A name that a catch-all holds is a name, whatever it is: `"\0"` is refused no more where it stands in a row.
 - `Meta::id` gives a `MetaId`, which says whether two types are one and nothing else. A function that gives metadata is no longer public.
 - A gate checks a request: against its types, a policy, limits, and what a data source answers. No query is read before its guard is given.
 - A query tells of a row in memory whether it is in the answer: `Checked::matcher`.
+- What a guard is made from need not be `Send` or `Sync`, so a server with a thread for each core may hold an `Rc` in it. A query can be sent to another thread, or shared with one, where its context and its memory can.
+- `#[derive(cribble::Scalar)]`, with the feature `derive`: an enum, a type over one other, a set of flags.
+- `Blob<T>` goes by the type that holds the bytes, packvec's `Bytes` where none is named: `Blob<[u8; 32]>` has one length, and `Blob<Vec<u8>>` keeps a row's own vector. `Octets` and `OctetsIn` say what can be read so.
+- A `u8` may hold flags, like every other integer.
+- `#[derive(cribble::Entity)]` and `#[derive(cribble::Composite)]`. `Field` says which type of a field speaks for itself, and with packvec's vectors, sets and pointers it goes through every layer.
+- `check_row` holds what a row gives against what its type says, for the tests of rows that are written by hand.

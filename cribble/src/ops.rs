@@ -1,5 +1,5 @@
 //! The operators of a type, as one type that the compiler reads and one set that a program reads.
-use crate::{kind, kind::Kind, sealed::Sealed};
+use crate::{Scalar, kind, kind::Kind, sealed::Sealed};
 use vitrina::View;
 
 #[cfg(test)]
@@ -39,7 +39,7 @@ pub trait HasEq: Sealed {}
 #[diagnostic::on_unimplemented(
   message = "this type's operators do not include an order",
   label = "no `lt`, `le`, `gt`, `ge`, `in_range`, `asc` or `desc` here",
-  note = "its `Scalar` impl says `type Ops = ops::Equal`; say `ops::Ordered` if an order has a meaning"
+  note = "if an order has a meaning, its `Scalar` impl says `type Ops = ops::Ordered`, and a derived one `#[cribble(ops = ordered)]`"
 )]
 pub trait HasOrd: Sealed {}
 
@@ -50,7 +50,7 @@ pub trait HasText: Sealed {}
 /// Tests on bits.
 #[diagnostic::on_unimplemented(
   message = "this type's operators do not include tests on bits",
-  note = "a set of flags says `type Ops = ops::Flags`"
+  note = "a set of flags derives `Scalar` and names its bits, `#[cribble(flags(READ = 1, WRITE = 2))]`; by hand it says `type Ops = ops::Flags`"
 )]
 pub trait HasBits: Sealed {}
 
@@ -116,12 +116,28 @@ macro_rules! on {
 on! {
   [] Bool: false false false;
   [B] Number: false B false;
-  [] Octet: false false false;
+  [B] Octet: false B false;
   [] Float: false false false;
   [T] Text: T false false;
   [] Text: true false true;
   [] Bytes: false false false;
   [] Time: false false false;
+}
+
+/// Refuses operators of `K` that `Of` does not have. A derive writes it for a type over another that
+/// says what may be asked of it.
+#[doc(hidden)]
+pub const fn fewer<K: Scalar, Of: Scalar>() {
+  let said = <K::Ops as OpsOn<K::Kind>>::SET;
+  let has = <Of::Ops as OpsOn<Of::Kind>>::SET;
+  assert!(
+    (has.eq || !said.eq)
+      && (has.ord || !said.ord)
+      && (has.text || !said.text)
+      && (has.bits || !said.bits)
+      && (has.regex || !said.regex),
+    "a type over another has the operators of its inside or fewer, and `ops` says one that the inside does not have"
+  )
 }
 
 /// Operators that exist on a composite as a whole: none, equality, or an order too.

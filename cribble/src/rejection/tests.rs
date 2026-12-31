@@ -187,3 +187,23 @@ fn a_value_that_had_no_room_is_no_bad_operand() {
     "`Issue.title`, `eq`: outside what the type holds"
   );
 }
+
+#[test]
+fn asks_and_rejections_say_their_variant() {
+  assert!(Ask::Eq.is_eq() && !Ask::Eq.is_ne() && Ask::And.is_and() && Ask::Is.is_is());
+
+  let token = Rejection::Token(TokenFault::Cut);
+  assert!(token.is_token() && !token.is_out_of_memory());
+  assert!(Rejection::OutOfMemory.is_out_of_memory());
+  assert_eq!(token.unwrap_token(), TokenFault::Cut);
+  assert_eq!(
+    Rejection::OutOfMemory.try_unwrap_token(),
+    Err(Rejection::OutOfMemory)
+  );
+  let limit = Rejection::over(Limit::Items);
+  assert_eq!(limit.unwrap_limit().which(), Limit::Items);
+  assert_eq!(
+    Rejection::OtherQuery.try_unwrap_limit(),
+    Err(Rejection::OtherQuery)
+  );
+}

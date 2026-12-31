@@ -20,8 +20,11 @@ mod fixture;
 pub mod guard;
 mod holds;
 pub mod kind;
+#[doc(hidden)]
+pub mod layers;
 mod limit;
 mod number;
+mod octets;
 pub mod ops;
 pub mod path;
 mod row;
@@ -31,12 +34,17 @@ mod shape;
 pub mod stored;
 mod value;
 
+#[cfg(feature = "derive")]
+#[cfg_attr(docsrs, doc(cfg(feature = "derive")))]
+pub use cribble_derive::{Composite, Entity, Scalar};
 pub use cribble_model::{NullPlace, PolicyWord};
 pub use enums::EnumMeta;
 pub use holds::{DecimalForm, FlagsForm, Holds, HoldsForm, IntegerForm, Length};
 pub use kind::{Kind, KindName};
+pub use layers::{Field, PathTo};
 pub use limit::{Limit, Limits};
 pub use number::{Limbs, Number};
+pub use octets::{Blob, Octets, OctetsIn};
 pub use ops::OpSet;
 pub use path::{Path, Steps};
 pub use row::{Cell, Row};
@@ -49,6 +57,8 @@ pub use value::{BadKind, BadValue, Nanos, Unstorable, ValueRef};
 mod backend;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod borrowed;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod check;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod checked;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -90,12 +100,13 @@ mod request;
 pub use {
   backend::{Answer, Profile, Projection, Reason, Seal, SealError},
   borrowed::{Borrowed, Borrows},
+  check::{RowError, RowFault, check_row},
   checked::Checked,
-  codec::Blob,
   cost::Cost,
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged},
   gate::Gate,
+  layers::LinkBy,
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
   matcher::Matcher,
   memory::{Memory, OutOfMemory},

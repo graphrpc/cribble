@@ -30,6 +30,29 @@ impl Sealed for Anywhere {}
 
 impl<By> Sealed for Inside<By> {}
 
+/// Any guard word, and what a query keeps for the guards that it asks for.
+pub trait GuardWord: Sealed {
+  /// The `By` of [`NeedsGuard`], and nothing for every other word. A query can be sent to another
+  /// thread, or shared with one, where this can.
+  type Context: Clone + 'static;
+}
+
+impl GuardWord for Ready {
+  type Context = ();
+}
+
+impl<By: Clone + 'static> GuardWord for NeedsGuard<By> {
+  type Context = By;
+}
+
+impl GuardWord for Anywhere {
+  type Context = ();
+}
+
+impl<By> GuardWord for Inside<By> {
+  type Context = ();
+}
+
 /// Which rows may be reached from which: one context guards both, or the target needs none.
 #[diagnostic::on_unimplemented(
   message = "a relation would reach rows that need a guard this side cannot give",

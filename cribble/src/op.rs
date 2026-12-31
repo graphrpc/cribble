@@ -3,6 +3,9 @@ use crate::Steps;
 use core::fmt;
 use vitrina::View;
 
+#[cfg(test)]
+mod tests;
+
 /// What a test does with a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
 #[view(view = copy)]
@@ -71,7 +74,7 @@ impl fmt::Display for Quant {
 
 /// What a test is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(view = copy, skip(is))]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Subject {
   /// A member of the row at hand, or of the element. No step: the element itself.

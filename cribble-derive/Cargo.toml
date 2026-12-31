@@ -19,10 +19,12 @@ proc-macro = true
 
 [dependencies]
 cribble-codegen = { workspace = true }
-cribble-model = { workspace = true, features = ["std"] }
 proc-macro2 = { workspace = true }
-quote = { workspace = true }
 syn = { workspace = true }
+
+# By its path alone: cribble itself depends on this crate, and a version would have to be published first.
+[dev-dependencies]
+cribble = { path = "../cribble", features = ["derive", "std"] }
 
 [lints]
 workspace = true

@@ -133,4 +133,11 @@ fn a_type_states_how_long_it_is() {
     Digest::lift(ValueRef::Bytes(&[0; 31])),
     Err(BadValue::Form("32 bytes"))
   );
+  let int = Holds::signed(64).form();
+  assert!(int.is_integer() && !int.is_unstated() && HoldsForm::Unstated.is_unstated());
+  assert_eq!(int.unwrap_integer(), IntegerForm::new(true, 64));
+  assert_eq!(
+    HoldsForm::Unstated.try_unwrap_integer(),
+    Err(HoldsForm::Unstated)
+  );
 }

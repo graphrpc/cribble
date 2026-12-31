@@ -263,4 +263,9 @@ fn a_schema_text_comes_from_the_facts() {
     print("StretchOrNull"),
     "input StretchOrNull<T> { isNull: Boolean, overlaps: Span<T>, encloses: Span<T>, enclosedBy: Span<T> }"
   );
+  assert!(Of::Param(1).is_param() && Of::List(2).is_list() && Of::Text.is_text());
+  assert_eq!(Of::Param(1).unwrap_param(), 1);
+  assert_eq!(Of::Text.try_unwrap_param(), Err(Of::Text));
+  assert_eq!(Of::List(2).unwrap_list(), 2);
+  assert_eq!(Of::Int.try_unwrap_shared(), Err(Of::Int));
 }

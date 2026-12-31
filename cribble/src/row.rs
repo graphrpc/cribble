@@ -1,9 +1,14 @@
 use crate::ValueRef;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::path::{Hop, Steps};
+use vitrina::View;
+
+#[cfg(test)]
+mod tests;
 
 /// What stands at a member of a row, or what an element of a collection is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, View)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Cell<'a> {
   /// Nothing.

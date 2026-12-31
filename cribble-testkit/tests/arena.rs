@@ -18,7 +18,7 @@
 //! case_a_matcher_of_another_entity: E0271, "`<Project as Row>::Of == Issue`"
 #![allow(dead_code, unexpected_cfgs)]
 
-use cribble::{enums::*, guard::*, ops, path::*, plan::Context, *};
+use cribble::{enums::*, guard::*, ops, path::*, *};
 use cribble_testkit::memory::{
   Arena, Heap, Metered, beside_the_heap as beside, whole_or_out_of_heap, whole_or_out_of_memory,
 };
@@ -412,7 +412,7 @@ fn asked<A: Allocator + Clone>(row: &Issue<A>, a: A) -> [Filter<Issue, A>; 13] {
   ]
 }
 
-/// From what was sent up to the questions, a guard and its context: all of it lies in `a`.
+/// From what was sent up to the questions, and a guard: all of it lies in `a`.
 fn program<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
   let row = read(&a)?;
   let [one, more @ ..] = asked(&row, a.clone());
@@ -423,12 +423,7 @@ fn program<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
   let copy = list.copy_in(a.clone());
   let named = Request::by_rows_in(&[IssueKey(ID), IssueKey(OTHER)], a.clone());
   let again = Request::by_rows_in([&row], a.clone());
-  let by = Context::new_in(Viewer { tenant: 7 }, a.clone());
-  let guard = by.as_ref().map(|by| {
-    let by = by.get().downcast_ref().expect("the viewer");
-    Issue::guard_in(by, &a).copy_in(a.clone())
-  });
-  let guard = guard.map_err(|why| *why);
+  let guard = Issue::guard_in(&Viewer { tenant: 7 }, &a).copy_in(a.clone());
   Ok((row, list, copy, named, again, guard))
 }
 

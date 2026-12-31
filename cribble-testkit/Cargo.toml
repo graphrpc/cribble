@@ -9,9 +9,14 @@ description = "What cribble's crates are tested with."
 publish = false
 
 [dependencies]
-cribble = { workspace = true, features = ["std"] }
+cribble = { workspace = true, features = ["derive", "std"] }
 packvec = { workspace = true, features = ["std"] }
 vitrina = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+cribble-codegen = { workspace = true }
+cribble-model = { workspace = true, features = ["std"] }
+proc-macro2 = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

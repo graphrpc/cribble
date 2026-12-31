@@ -1,12 +1,16 @@
 //! What a model or an option got wrong.
-use crate::{MAX_KEY_PARTS, MAX_STEPS};
+use crate::{MAX_KEY_PARTS, MAX_STEPS, Ops};
 use core::fmt;
 use std::string::String;
 use vitrina::View;
 
+#[cfg(test)]
+mod tests;
+
 /// What a model or an option got wrong. Each names the definition.
 #[vitrina::variants(suffix = Error)]
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum ModelError {
   /// An entity says nothing about a guard, or a composite says something.
@@ -37,6 +41,11 @@ pub enum ModelError {
     /// The word.
     word: &'static str,
   },
+  /// A composite has no member.
+  Empty {
+    /// The definition.
+    definition: String,
+  },
   /// A name is empty, or has a control character.
   Name {
     /// The definition.
@@ -44,12 +53,21 @@ pub enum ModelError {
     /// The name, as it was given.
     name: String,
   },
-  /// Two members, relations or values have one name, or two values one variant.
+  /// One name stands twice, as a name or as an earlier one: among the members and relations of a
+  /// type, among the values of an enum, or among what the type itself is and was called. Or two
+  /// values have one variant.
   Twice {
     /// The definition.
     definition: String,
     /// The name.
     name: String,
+  },
+  /// Two members or relations would have one constant, as `state` and `STATE` would.
+  SameConstant {
+    /// The definition.
+    definition: String,
+    /// The constant.
+    constant: String,
   },
   /// A field is skipped, and is a member too.
   Skipped {
@@ -70,6 +88,13 @@ pub enum ModelError {
     /// The definition.
     definition: String,
     /// The part of the key.
+    member: String,
+  },
+  /// The words of a member say a collection of collections, or a null in a null.
+  Nested {
+    /// The definition.
+    definition: String,
+    /// The member.
     member: String,
   },
   /// A `unique` names no member.
@@ -129,17 +154,21 @@ pub enum ModelError {
     /// The target's definition.
     to: String,
   },
-  /// An open enum does not say how it is stored.
+  /// An enum with a catch-all or with numbers does not say how it is stored.
   Unstored {
     /// The definition.
     definition: String,
+    /// Whether it has a catch-all.
+    #[view(get(rename = is_open))]
+    open: bool,
   },
   /// An enum has no value.
   NoValue {
     /// The definition.
     definition: String,
   },
-  /// Two names of a closed enum differ in case alone.
+  /// Two names of an enum differ in case alone, and an input may write one in any case: the enum is
+  /// closed, or stored by number.
   Folded {
     /// The definition.
     definition: String,
@@ -161,6 +190,34 @@ pub enum ModelError {
     definition: String,
     /// The number.
     number: u32,
+  },
+  /// A scalar is given operators that its sort does not have.
+  Operators {
+    /// The definition.
+    definition: String,
+    /// The operators.
+    ops: Ops,
+    /// What it is: an enum, a set of flags, a composite.
+    sort: &'static str,
+  },
+  /// A flag has no bit, or the 64th.
+  Bits {
+    /// The definition.
+    definition: String,
+    /// The flag.
+    flag: String,
+    /// Its bits.
+    bits: u64,
+  },
+  /// A set of flags has a word, another field, or borrows for its integer.
+  Flags {
+    /// The definition.
+    definition: String,
+  },
+  /// A newtype has a word for a layer: it holds one value.
+  Layer {
+    /// The definition.
+    definition: String,
   },
 }
 
@@ -196,17 +253,33 @@ impl fmt::Display for ModelError {
         };
         write!(f, "`{d}`: only {only} has `{word}`, and this is {this}")
       }
+      Self::Empty(EmptyError { definition: d }) => {
+        write!(f, "`{d}` has no member, and a composite has one at least")
+      }
       Self::Name(NameError {
         definition: d,
         name,
-      }) => write!(
-        f,
-        "`{d}`: {name:?} is no name: a name is not empty and has no control character"
-      ),
+      }) => {
+        // the definition's own name cannot say whose name it is
+        if d != name {
+          write!(f, "`{d}`: ")?
+        }
+        write!(
+          f,
+          "{name:?} is no name: a name is not empty and has no control character"
+        )
+      }
       Self::Twice(TwiceError {
         definition: d,
         name,
       }) => write!(f, "`{d}.{name}` is there twice"),
+      Self::SameConstant(SameConstantError {
+        definition: d,
+        constant,
+      }) => write!(
+        f,
+        "`{d}`: two of its members and relations would have the constant `{constant}`"
+      ),
       Self::Skipped(SkippedError {
         definition: d,
         field,
@@ -222,6 +295,13 @@ impl fmt::Display for ModelError {
         definition: d,
         member,
       }) => write!(f, "`{d}.{member}` is a part of the key, and may be null"),
+      Self::Nested(NestedError {
+        definition: d,
+        member,
+      }) => write!(
+        f,
+        "`{d}.{member}`: there are no operators on a collection of collections, or on a null in a null"
+      ),
       Self::EmptyUnique(EmptyUniqueError { definition: d }) => {
         write!(f, "`{d}`: a `unique` names at least one member")
       }
@@ -266,7 +346,17 @@ impl fmt::Display for ModelError {
         f,
         "`{d}.{relation}` leads to `{to}`, which has no filter: ask for one there, or leave the relation out"
       ),
-      Self::Unstored(UnstoredError { definition: d }) => write!(
+      Self::Unstored(UnstoredError {
+        definition: d,
+        open: false,
+      }) => write!(
+        f,
+        "`{d}` has numbers and does not say how it is stored. Write one of:\n  \
+         #[cribble(store = number)]  the column holds numbers, and every variant states its own\n  \
+         #[cribble(store = name)]    the column holds names, and the numbers stand in the metadata alone\n\
+         Changing it later converts the column."
+      ),
+      Self::Unstored(UnstoredError { definition: d, .. }) => write!(
         f,
         "`{d}` is open and does not say how it is stored. Write one of:\n  \
          #[cribble(store = number)]  an unknown value is stored, read and found; the column holds numbers, and every variant states its own\n  \
@@ -293,6 +383,31 @@ impl fmt::Display for ModelError {
         definition: d,
         number,
       }) => write!(f, "`{d}` gives the number {number} twice"),
+      Self::Operators(OperatorsError {
+        definition: d,
+        ops,
+        sort,
+      }) => write!(
+        f,
+        "`{d}` is {sort}, which has no operators `{}`",
+        ops.as_str()
+      ),
+      Self::Bits(BitsError {
+        definition: d,
+        flag,
+        bits,
+      }) => write!(
+        f,
+        "`{d}.{flag}` has the bits {bits:#x}: a flag has one bit or more, and never the 64th, where SQLite keeps a sign"
+      ),
+      Self::Flags(FlagsError { definition: d }) => write!(
+        f,
+        "`{d}` is a set of flags, which is one integer: no word stands on it, no other field beside it, and nothing is borrowed for it"
+      ),
+      Self::Layer(LayerError { definition: d }) => write!(
+        f,
+        "`{d}` holds one value: `as = ..` or `bytes` says how it is read, and no word for a list or a null"
+      ),
     }
   }
 }

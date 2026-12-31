@@ -16,8 +16,7 @@ use core::{
 };
 use cribble_model::NullPlace;
 use std::{
-  alloc::{Allocator, Global, Layout, handle_alloc_error},
-  boxed::Box,
+  alloc::{Allocator, Global},
   vec::Vec,
 };
 use vitrina::View;
@@ -216,86 +215,36 @@ impl<A: Allocator> fmt::Debug for Tree<A> {
   }
 }
 
-/// What a query's guards are made from.
-#[derive(Clone, Default, View)]
-pub enum By<A: Allocator = Global> {
+/// What a query's guards are made from. `C` is its context.
+#[derive(Clone, Copy)]
+pub(crate) enum MadeFrom<C> {
   /// Nothing was given yet.
-  #[default]
   Unsaid,
-  /// The query's own copy of the application's context, so that a condition which comes later needs
-  /// none.
-  Context(Context<A>),
+  /// The application's own value.
+  Context(C),
   /// Its guards are waived, for this reason.
   Waived(&'static str),
 }
 
-impl<A: Allocator> fmt::Debug for By<A> {
+impl<C: 'static> MadeFrom<C> {
+  /// The same without its type, for the functions of the entities that make their guards.
+  pub(crate) fn erased(&self) -> MadeFrom<&dyn Any> {
+    match self {
+      Self::Unsaid => MadeFrom::Unsaid,
+      Self::Context(by) => MadeFrom::Context(by),
+      Self::Waived(why) => MadeFrom::Waived(why),
+    }
+  }
+}
+
+/// It does not show the context: that may hold a secret.
+impl<C> fmt::Debug for MadeFrom<C> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Unsaid => f.write_str("Unsaid"),
       Self::Context(_) => f.write_str("Context(..)"),
       Self::Waived(why) => f.debug_tuple("Waived").field(why).finish(),
     }
-  }
-}
-
-/// A value of the application's own type, in the query's memory.
-pub struct Context<A: Allocator = Global>(Box<dyn Kept<A>, A>);
-
-impl Context {
-  /// Keeps it.
-  pub fn new<T: Clone + Send + Sync + 'static>(v: T) -> Result<Self, OutOfMemory> {
-    Self::new_in(v, Global)
-  }
-}
-
-impl<A: Allocator> Context<A> {
-  /// Keeps it in that memory.
-  pub fn new_in<T: Clone + Send + Sync + 'static>(v: T, alloc: A) -> Result<Self, OutOfMemory> {
-    // a list of one gives its block to a box: `Box::new_in` ends the process where there is no room
-    let mut one = Vec::new_in(alloc);
-    one.room(1)?;
-    one.push(v);
-    let one: Box<[T; 1], A> = one.into_boxed_slice().try_into().map_err(|_| OutOfMemory)?;
-    Ok(Self(one))
-  }
-
-  /// The value, for the function of an entity that makes its guard.
-  pub fn get(&self) -> &dyn Any {
-    self.0.get()
-  }
-
-  /// The same value once more, in that memory. What its own `clone` asks for besides, and of which
-  /// memory, is up to the value: one that holds an `Arc` asks for nothing.
-  pub fn copy_in(&self, alloc: A) -> Result<Self, OutOfMemory> {
-    self.0.again(alloc)
-  }
-}
-
-/// Where there is no room for the copy, the process ends: it has no other way to say so.
-impl<A: Allocator + Clone> Clone for Context<A> {
-  fn clone(&self) -> Self {
-    let alloc = Box::allocator(&self.0).clone();
-    match self.copy_in(alloc) {
-      Ok(v) => v,
-      Err(OutOfMemory) => handle_alloc_error(Layout::for_value(&*self.0)),
-    }
-  }
-}
-
-trait Kept<A: Allocator>: Send + Sync {
-  fn get(&self) -> &dyn Any;
-
-  fn again(&self, alloc: A) -> Result<Context<A>, OutOfMemory>;
-}
-
-impl<T: Clone + Send + Sync + 'static, A: Allocator> Kept<A> for [T; 1] {
-  fn get(&self) -> &dyn Any {
-    &self[0]
-  }
-
-  fn again(&self, alloc: A) -> Result<Context<A>, OutOfMemory> {
-    Context::new_in(self[0].clone(), alloc)
   }
 }
 
@@ -469,7 +418,7 @@ pub struct Seek<A: Allocator = Global> {
   tests: Tree<A>,
 }
 
-/// A checked query without its entity's type.
+/// A checked query without its entity's type, and without what its guards were made from.
 #[derive(Clone, Debug, View)]
 #[view(view = none, get(const))]
 pub struct Plan<A: Allocator = Global> {
@@ -482,8 +431,6 @@ pub struct Plan<A: Allocator = Global> {
   // how often the work of what comes later counts for each scope to many around it
   #[view(skip(get))]
   factor: u32,
-  /// What the guards are made from.
-  by: By<A>,
   /// The guards.
   guards: Guards<A>,
   #[view(skip(get))]

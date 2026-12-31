@@ -302,4 +302,10 @@ fn reading_refuses_what_writing_never_made() {
     )),
     [(None, Some(StoredError::NoForm), Some(StoredError::NoForm)); 2]
   );
+  assert!(StoredError::NoForm.is_no_form() && !StoredError::NoForm.is_range());
+  assert!(
+    StoredError::Length.is_length()
+      && StoredError::Scale.is_scale()
+      && StoredError::Range.is_range()
+  );
 }

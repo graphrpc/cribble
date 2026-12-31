@@ -55,4 +55,10 @@ fn a_policy_without_a_word_refuses_what_is_restricted() {
   let said = |field: FieldRef<'_>| (field.is_restricted(), field.via().to_vec());
   assert_eq!(said(open), (false, via.to_vec()));
   assert_eq!(said(restricted), (true, via.to_vec()));
+  let [test, inside, order, cursor] = Use::SOME;
+  assert!(test.is_test() && inside.is_inside() && order.is_order() && cursor.is_cursor());
+  assert_eq!(test.unwrap_test().op(), Op::In);
+  assert_eq!(order.try_unwrap_test(), Err(order));
+  assert!(cursor.unwrap_cursor().is_hidden());
+  assert_eq!(order.try_unwrap_cursor(), Err(order));
 }

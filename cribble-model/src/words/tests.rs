@@ -13,3 +13,14 @@ fn a_name_is_not_empty_and_has_no_control_character() {
   }
   const { assert!(is_name("é") && !is_name("") && !is_name("a\u{85}b")) }
 }
+
+#[test]
+fn a_sort_says_its_variant() {
+  let entity = Sort::Entity(EntitySort::new(2));
+  let composite = Sort::Composite(CompositeSort::new());
+  assert!(entity.is_entity() && !entity.is_composite() && composite.is_composite());
+  assert_eq!(entity.unwrap_entity().key_parts(), 2);
+  assert_eq!(composite.try_unwrap_entity(), Err(composite));
+  assert!(!composite.unwrap_composite().operand());
+  assert_eq!(entity.try_unwrap_composite(), Err(entity));
+}

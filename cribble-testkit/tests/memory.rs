@@ -11,7 +11,7 @@
 
 use cribble::{enums::*, guard::Ready, kind, ops, path::Maybe, *};
 use cribble_testkit::memory::{Metered, whole_or_out_of_memory};
-use packvec::Utf8Bytes;
+use packvec::{Bytes, Utf8Bytes};
 use std::{
   alloc::{Allocator, Global},
   fmt::Debug,
@@ -121,7 +121,7 @@ fn a_value_is_whole_or_out_of_memory() {
   let bytes = ValueRef::Bytes(LONG.as_bytes());
   let asked = [
     whole_or_out_of_memory(|a| made::<Utf8Bytes<&Metered>, _>(text, &a)),
-    whole_or_out_of_memory(|a| made::<Blob<&Metered>, _>(bytes, &a)),
+    whole_or_out_of_memory(|a| made::<Blob<Bytes<&Metered>>, _>(bytes, &a)),
     whole_or_out_of_memory(|a| made::<Label<Utf8Bytes<&Metered>>, _>(text, &a)),
     // on the program's heap, beside it
     whole_or_out_of_memory(|_| made::<String, _>(text, &Global)),

@@ -27,4 +27,9 @@ fn a_shape_says_what_its_layers_say() {
     (set(true), number, false, false)
   );
   assert_eq!(<List<i8> as Shape>::FACTS.holds(), <i8 as Scalar>::HOLDS);
+  assert!(ListKind::No.is_no() && list(true).is_list() && set(false).is_set());
+  assert!(list(true).unwrap_list().is_nullable());
+  assert_eq!(ListKind::No.try_unwrap_list(), Err(ListKind::No));
+  assert!(!set(false).unwrap_set().is_nullable());
+  assert_eq!(ListKind::No.try_unwrap_set(), Err(ListKind::No));
 }

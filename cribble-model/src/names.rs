@@ -123,6 +123,7 @@ pub fn names(definition: &Definition, options: &Options) -> Names {
 /// Step two: the input that a member or a relation takes. It adds no name.
 #[vitrina::variants(suffix = Pick)]
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Pick {
   /// A shipped input.
@@ -247,6 +248,12 @@ pub fn key_type(model: &Model, options: &Options) -> Option<String> {
         .unwrap_or_else(|| format!("({})", several.join(", "))),
     ),
   }
+}
+
+/// The constant of a member or of a relation, from the Rust name of the field or from the relation's
+/// name: `project_id` is `PROJECT_ID`, and so is `projectId`.
+pub fn constant(name: &str) -> String {
+  snake(name.strip_prefix("r#").unwrap_or(name)).to_uppercase()
 }
 
 /// From a Rust name to the neutral one: `HTTPLog` is `http_log`.

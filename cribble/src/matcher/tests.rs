@@ -1,5 +1,9 @@
 use super::*;
-use crate::{Entity, Filter, Gate, Meta, Request, Settings, fixture::entities::*, plan::world::*};
+use crate::{
+  Entity, Filter, Gate, Meta, Request, Settings,
+  fixture::entities::*,
+  plan::{MadeFrom, world::*},
+};
 use std::{format, string::String, vec};
 
 fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3]) {
@@ -10,18 +14,18 @@ fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3
       continue;
     };
     let open = !of.is_guarded() || dice.roll(4) == 0;
+    let by = match open {
+      true => MadeFrom::Waived("a job"),
+      false => MadeFrom::Context(world.viewer.clone()),
+    };
     if of.is_guarded() {
       // nobody reads a row before the guard is given
       let none = Matcher::<E>::new(&plan).map(drop);
       assert_eq!(none, Err(Rejection::NoGuard(NoGuardRejection::new(of))));
-      let given = match open {
-        true => plan.waive("a job"),
-        false => plan.guard(&world.viewer),
-      };
-      given.unwrap()
+      plan.fill(by.erased()).unwrap()
     }
     let more = added.raw.clone().into_made().unwrap();
-    if dice.roll(2) == 0 && plan.narrow(more).is_err() {
+    if dice.roll(2) == 0 && plan.narrow(more, by.erased()).is_err() {
       continue;
     }
     let related = |tree: &Tree| {

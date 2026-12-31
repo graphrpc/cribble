@@ -29,7 +29,7 @@ fn a_value_too_long_for_the_target_is_an_error_and_no_panic() {
       "{n}"
     );
     assert_eq!(
-      Blob::lift(b).map(|v| *v.as_ref() == *bytes),
+      <Blob>::lift(b).map(|v| *v.as_ref() == *bytes),
       if fits { Ok(true) } else { Err(BadValue::Range) },
       "{n}"
     );

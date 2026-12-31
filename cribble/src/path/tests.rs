@@ -43,6 +43,12 @@ fn steps_are_a_list_of_hops() {
   let eight = steps(&[Hop::Member(32_767); 8]);
   assert_eq!((eight.len(), eight.get(7)), (8, Some(Hop::Member(32_767))));
   assert_eq!(eight.then(Steps::NONE), eight);
+  let (member, relation) = (Hop::Member(3), Hop::Relation(4));
+  assert!(member.is_member() && !member.is_relation() && relation.is_relation());
+  assert_eq!(member.unwrap_member(), 3);
+  assert_eq!(relation.try_unwrap_member(), Err(relation));
+  assert_eq!(relation.unwrap_relation(), 4);
+  assert_eq!(member.try_unwrap_relation(), Err(member));
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub const fn is_name(name: &str) -> bool {
 
 /// What a member may be asked. It decides the input a member takes, and never a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(view = copy)]
+#[view(view = copy, as_str(const), rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Ops {
   /// Nothing.
@@ -106,7 +106,7 @@ impl Role {
 /// The sort of a definition. There is no third: what a schema calls an interface or a union is a composite with a tag.
 #[vitrina::variants(suffix = Sort, view(view = copy, new(const), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Sort {
   /// Rows with a key.
@@ -117,10 +117,17 @@ pub enum Sort {
   /// A value with members, which is not compared as a whole unless it says so.
   #[variant(view(new(const), default, get(const)))]
   Composite {
-    /// Whether it is compared as a whole.
-    #[view(default(value = false), with(const))]
-    operand: bool,
+    /// What it may be asked as a whole: [`Ops::Opaque`], [`Ops::Equal`] or [`Ops::Ordered`].
+    #[view(default(value = Ops::Opaque), with(const))]
+    ops: Ops,
   },
+}
+
+impl CompositeSort {
+  /// Whether it is compared as a whole.
+  pub const fn operand(self) -> bool {
+    !matches!(self.ops, Ops::Opaque)
+  }
 }
 
 /// Where a type's constants stand.

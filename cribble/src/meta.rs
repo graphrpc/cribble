@@ -4,12 +4,11 @@ use crate::{
   borrowed::Borrowed,
   enums::NO_NAME,
   filter::RawFilter,
-  guard::{Anywhere, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
+  guard::{Anywhere, GuardWord, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
   link::RawLink,
-  memory::{Memory, OutOfMemory},
+  memory::Memory,
   ops::{HasEq, HasOrd, OpsOnWhole},
   path::{Hop, Never, NullState, Path, Steps, Stored},
-  plan::Context,
   sealed::Sealed,
   shape::{Compared, Facts, ListKind, Shape},
 };
@@ -19,7 +18,7 @@ use core::{
   marker::PhantomData,
 };
 use cribble_model::{MAX_KEY_PARTS, NullPlace, PolicyWord, is_name};
-use std::alloc::{Allocator, Global};
+use std::alloc::Global;
 use vitrina::View;
 
 #[cfg(test)]
@@ -102,10 +101,11 @@ pub struct MemberMeta {
 }
 
 impl<R, S, N> Path<R, S, N> {
-  /// The member's metadata under this name.
+  /// The member's metadata under this name. One that may be null is a `Path<R, S, Maybe>`, whose
+  /// shape says nothing of the null.
   pub const fn named(self, name: &'static str) -> MemberMeta
   where
-    S: Shape,
+    S: Shape<Core = S>,
     N: Stored,
   {
     let (1, Some(Hop::Member(number))) = (self.at().len(), self.at().get(0)) else {
@@ -400,19 +400,25 @@ impl fmt::Debug for MetaId {
 struct Made<T>(PhantomData<T>);
 
 impl<T: Members> Made<T> {
-  const META: &'static Meta = &Meta {
+  const STATED: Meta = Meta {
     parts: T::PARTS,
     id: MetaId(TypeId::of::<T>()),
     standing: <T::Guarding as Stands<T>>::STANDING,
-  }
-  .checked();
+  };
+  const META: &'static Meta = &Self::STATED.checked();
 }
 
 impl Meta {
-  /// The metadata of that type. Whoever writes a type by hand calls it in a constant,
-  /// `const _: &Meta = Meta::of::<Issue>();`, and so has it checked where it stands.
+  /// The metadata of that type. They are checked when the program is compiled.
   pub const fn of<T: Members>() -> &'static Self {
     Made::<T>::META
+  }
+
+  /// The same checks where a type stands: whoever writes one by hand calls this in a constant,
+  /// `const _: () = Meta::check::<Issue>();`, and what is wrong is an error at that line. A derive
+  /// writes it.
+  pub const fn check<T: Members>() {
+    let _ = Made::<T>::STATED.checked();
   }
 
   /// What neither a type nor `Parts::new` could see: that every member of the key and of a `unique`
@@ -576,31 +582,19 @@ pub enum Standing {
   note = "`NeedsGuard<By>` is for an entity that has `impl Guarded` with that `By`, and `Ready` for one that has none",
   note = "`Anywhere` and `Inside<By>` are for a composite"
 )]
-pub trait Stands<T>: Sealed {
+pub trait Stands<T>: GuardWord {
   #[doc(hidden)]
   const STANDING: Standing;
-
-  /// The value from which a query's guards are made once more, in that memory. `None`: it is of
-  /// another type than this word's.
-  #[doc(hidden)]
-  fn again<A: Allocator>(_: &dyn Any, _: A) -> Result<Option<Context<A>>, OutOfMemory> {
-    Ok(None)
-  }
 }
 
 impl<T: Entity<Guarding = Ready>> Stands<T> for Ready {
   const STANDING: Standing = rows::<T>(None);
 }
 
-impl<T: Guarded<By = By>, By: Clone + Send + Sync + 'static> Stands<T> for NeedsGuard<By> {
+impl<T: Guarded<By = By>, By: Clone + 'static> Stands<T> for NeedsGuard<By> {
   const STANDING: Standing = rows::<T>(Some(|by, memory| {
     by.downcast_ref().map(|by| T::made(by, memory))
   }));
-
-  fn again<A: Allocator>(by: &dyn Any, alloc: A) -> Result<Option<Context<A>>, OutOfMemory> {
-    let by = by.downcast_ref::<By>();
-    by.map(|by| Context::new_in(by.clone(), alloc)).transpose()
-  }
 }
 
 impl<T: Composite> Stands<T> for Anywhere {
@@ -652,8 +646,10 @@ pub trait Entity: Members<Guarding: OfRows> {
   note = "write `impl Guarded for {Self}`, or say `#[cribble(unguarded)]`"
 )]
 pub trait Guarded: Entity<Guarding = NeedsGuard<Self::By>> {
-  /// What the guard is made from: who asks, for which tenant.
-  type By: Clone + Send + Sync + 'static;
+  /// What the guard is made from: who asks, for which tenant. A query keeps a copy of it, and can be
+  /// sent to another thread, or shared with one, where this can: with an `Rc` in it, a query stays on
+  /// its thread.
+  type By: Clone + 'static;
 
   /// The condition that every row meets which is ever seen.
   fn guard(by: &Self::By) -> Filter<Self>;
@@ -672,8 +668,10 @@ pub trait Guarded: Entity<Guarding = NeedsGuard<Self::By>> {
   note = "write `impl Guarded for {Self}`, or say `#[cribble(unguarded)]`"
 )]
 pub trait GuardIn: Entity<Guarding = NeedsGuard<Self::By>> {
-  /// What the guard is made from: who asks, for which tenant.
-  type By: Clone + Send + Sync + 'static;
+  /// What the guard is made from: who asks, for which tenant. A query keeps a copy of it, and can be
+  /// sent to another thread, or shared with one, where this can: with an `Rc` in it, a query stays on
+  /// its thread.
+  type By: Clone + 'static;
 
   /// The condition that every row meets which is ever seen:
   /// `Issue::TEAM.within(memory).eq(by.team)`.

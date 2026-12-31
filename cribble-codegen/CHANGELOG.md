@@ -1,3 +1,6 @@
 # Changelog
 
 ## Unreleased
+
+- `derive_scalar`, which the derive `cribble::Scalar` calls, and the same items out of a model: `scalar_enum`, `scalar_newtype`. Their `Items` say what they are called.
+- `derive_entity` and `derive_composite`, which the derives `cribble::Entity` and `cribble::Composite` call, and the same items out of a model: `members`.

@@ -19,6 +19,11 @@ cribble-model = { workspace = true, features = ["std"] }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true }
+vitrina = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true, features = ["full"] }
 
 [lints]
 workspace = true

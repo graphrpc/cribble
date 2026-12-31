@@ -9,7 +9,7 @@ mod tests;
 /// What a member or a relation is asked for.
 #[vitrina::variants(suffix = Use, view(view = copy, new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(view = copy)]
+#[view(view = copy, unwrap, try_unwrap)]
 #[non_exhaustive]
 pub enum Use {
   /// A test on its value.

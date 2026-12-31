@@ -1,10 +1,10 @@
 //! A request that may be asked.
 use crate::{
   Cost, Entity, Filter, Matcher, Meta, OutOfMemory, Rejection,
-  guard::{NeedsGuard, Ready, Stands},
-  plan::Plan,
+  guard::{GuardWord, NeedsGuard, Ready},
+  plan::{MadeFrom, Plan},
 };
-use core::{any::Any, fmt, marker::PhantomData};
+use core::{fmt, marker::PhantomData};
 use std::alloc::{Allocator, Global};
 use vitrina::View;
 
@@ -13,6 +13,10 @@ use vitrina::View;
 ///
 /// It lies in the memory of `A`. Where that has no room for a copy, `clone` ends the process, as it
 /// does for a list of std's.
+///
+/// It can be sent to another thread, or shared with one, where the context of its guard and its memory
+/// can. A function over any `E` that sends one says so:
+/// `where <E::Guarding as GuardWord>::Context: Send`.
 ///
 /// ```
 /// # use cribble::{guard::NeedsGuard, Cell, Entity, Filter, Gate, Guarded, Members, Parts, Path, Row};
@@ -80,26 +84,29 @@ use vitrina::View;
 /// ```
 #[derive(View)]
 #[view(view = none, skip(get), new(const, vis = pub(crate)))]
-pub struct Checked<E, G = Ready, A: Allocator = Global> {
+pub struct Checked<E: Entity, G = Ready, A: Allocator = Global> {
   plan: Plan<A>,
   /// What it costs.
   #[view(get(by = copy, const))]
   cost: Cost,
+  // a condition which comes later needs no context: the query keeps its own
+  by: MadeFrom<<E::Guarding as GuardWord>::Context>,
   #[view(default(value = PhantomData))]
   of: PhantomData<fn() -> (E, G)>,
 }
 
-impl<E, G, A: Allocator + Clone> Clone for Checked<E, G, A> {
+impl<E: Entity, G, A: Allocator + Clone> Clone for Checked<E, G, A> {
   fn clone(&self) -> Self {
-    Self::new(self.plan.clone(), self.cost)
+    Self::new(self.plan.clone(), self.cost, self.by.clone())
   }
 }
 
-impl<E, G, A: Allocator + fmt::Debug> fmt::Debug for Checked<E, G, A> {
+impl<E: Entity, G, A: Allocator + fmt::Debug> fmt::Debug for Checked<E, G, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Checked")
       .field("plan", &self.plan)
       .field("cost", &self.cost)
+      .field("by", &self.by)
       .finish()
   }
 }
@@ -110,7 +117,8 @@ impl<E: Entity, G, A: Allocator + Clone> Checked<E, G, A> {
   ///
   /// Each call goes over all that was added before, so many conditions are joined to one first.
   pub fn narrow(mut self, more: Filter<E, A>) -> Result<Self, Rejection> {
-    self.plan.narrow(more.into_raw().into_made()?)?;
+    let more = more.into_raw().into_made()?;
+    self.plan.narrow(more, self.by.erased())?;
     Ok(self)
   }
 
@@ -127,15 +135,15 @@ impl<E: Entity, G, A: Allocator + Clone> Checked<E, G, A> {
 
   /// The same query in another memory, with its own copy of what its guards are made from.
   pub fn copy_in<B: Allocator + Clone>(&self, alloc: B) -> Result<Checked<E, G, B>, OutOfMemory> {
-    let by = |by: &dyn Any| <E::Guarding as Stands<E>>::again(by, alloc.clone());
-    Ok(Checked::new(self.plan.copy_in(&alloc, by)?, self.cost))
+    let plan = self.plan.copy_in(&alloc)?;
+    Ok(Checked::new(plan, self.cost, self.by.clone()))
   }
 }
 
 impl<E, By, A> Checked<E, NeedsGuard<By>, A>
 where
   E: Entity<Guarding = NeedsGuard<By>>,
-  By: Clone + Send + Sync + 'static,
+  By: Clone + 'static,
   A: Allocator + Clone,
 {
   /// With the guard of every entity whose rows it reads, made from `by`. The query keeps a copy of it,
@@ -143,13 +151,14 @@ where
   /// heap wherever the query lies.
   pub fn guard(mut self, by: &By) -> Result<Checked<E, Ready, A>, Rejection> {
     self.plan.guard(by)?;
-    Ok(Checked::new(self.plan, self.cost))
+    let by = MadeFrom::Context(by.clone());
+    Ok(Checked::new(self.plan, self.cost, by))
   }
 
   /// Without any guard, for this reason. That goes for whatever a later condition reaches too.
   pub fn without_guard(mut self, why: &'static str) -> Result<Checked<E, Ready, A>, Rejection> {
     self.plan.waive(why)?;
-    Ok(Checked::new(self.plan, self.cost))
+    Ok(Checked::new(self.plan, self.cost, MadeFrom::Waived(why)))
   }
 }
 

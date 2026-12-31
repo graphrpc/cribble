@@ -374,6 +374,25 @@ impl<S, T, M> Link<S, T, M> {
 const WHOLE_KEY: &str =
   "a reference names every part of its target's key, and one that is a composite as a whole";
 
+impl<S: Members, T: Entity, M> Link<S, T, M> {
+  /// A member that holds the target's key, which is one member too: the key itself, or a list of
+  /// keys.
+  pub(crate) const fn held(number: u16, name: &'static str, member: Steps, list: bool) -> Self
+  where
+    T::Guarding: ReachedFrom<S::Guarding>,
+  {
+    let (way, mine) = if list {
+      (member, Steps::NONE)
+    } else {
+      (Steps::NONE, member)
+    };
+    let its = <T::KeyPaths as KeyPaths<T>>::STEPS[0];
+    let op = PairOp::Same;
+    let pair = Pair::<S, T>(RawPair { mine, its, op }, PhantomData);
+    Self::over(RawLink::new::<S, T, S>(number, name, way, &[pair], !list))
+  }
+}
+
 impl<S: Members, T: Entity> Link<S, T, One> {
   /// This row holds the target's whole key. `number` is the relation's place among its type's.
   pub const fn reference(number: u16, name: &'static str, pairs: &[Pair<S, T>]) -> Self

@@ -19,6 +19,8 @@ mod fixture;
 mod model;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod names;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod newtype;
 mod words;
 
 pub use facts::{Input, InputEnum, InputField, Of, SharedOf, WORDS, inputs};
@@ -31,15 +33,19 @@ pub use words::{
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use {
   error::{
-    DerivedError, EmptyUniqueError, FoldedError, GuardWordError, KeyPartsError, KeySizeError,
-    MisplacedError, ModelError, NameError, NoFilterError, NoMemberError, NoNumberError,
-    NoValueError, NullKeyError, OneFieldError, PairsError, RepeatedError, SameNumberError,
-    SkippedError, SortPathError, TwiceError, UnstoredError,
+    BitsError, DerivedError, EmptyError, EmptyUniqueError, FlagsError, FoldedError, GuardWordError,
+    KeyPartsError, KeySizeError, LayerError, MisplacedError, ModelError, NameError, NestedError,
+    NoFilterError, NoMemberError, NoNumberError, NoValueError, NullKeyError, OneFieldError,
+    OperatorsError, PairsError, RepeatedError, SameConstantError, SameNumberError, SkippedError,
+    SortPathError, TwiceError, UnstoredError,
   },
   model::{
-    Access, AskedAs, BackTie, CatchAll, CompositeShape, Definition, EnumModel, EnumValue, Guarding,
-    JoinTie, ManyShape, Member, MethodsAccess, Model, Pair, ReferenceTie, ReferencesTie, Relation,
-    Shape, Tie, Words,
+    Access, AllocatorParam, AskedAs, BackTie, CatchAll, CompositeShape, Definition, EnumModel,
+    EnumValue, Guarding, JoinTie, ManyShape, Member, MethodsAccess, Model, Pair, ReferenceTie,
+    ReferencesTie, Relation, Shape, Tie, Words,
   },
-  names::{Names, Options, Pick, SharedPick, key_type, names, pick, pick_relation, snake},
+  names::{
+    Names, Options, Pick, SharedPick, constant, key_type, names, pick, pick_relation, snake,
+  },
+  newtype::{Flag, NewtypeModel},
 };
