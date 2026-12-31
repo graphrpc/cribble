@@ -1,0 +1,26 @@
+[package]
+name = "cribble-rusqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/cribble-rusqlite"
+description = "Runs cribble's SQL on rusqlite."
+keywords = ["cribble", "query"]
+categories = ["database"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+bundled = ["rusqlite/bundled"]
+
+[dependencies]
+cribble-sql = { workspace = true, features = ["std"] }
+rusqlite = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "cribble-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/cribble-model"
+description = "The words and rules of cribble: operators, the neutral model of an entity, the names it gives, and cribble's inputs as plain facts."
+keywords = ["cribble", "query"]
+categories = ["database"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["std"]
+alloc = []
+std = []
+
+[lints]
+workspace = true
