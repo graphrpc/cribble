@@ -12,18 +12,18 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/graphrpc/cribble"
 
 [workspace.dependencies]
-cribble = { path = "cribble", version = "=0.0.0", default-features = false }
-cribble-codegen = { path = "cribble-codegen", version = "=0.0.0" }
-cribble-derive = { path = "cribble-derive", version = "=0.0.0" }
-cribble-model = { path = "cribble-model", version = "=0.0.0", default-features = false }
-cribble-sql = { path = "cribble-sql", version = "=0.0.0", default-features = false }
+cribble = { path = "cribble", version = "=0.0.1", default-features = false }
+cribble-codegen = { path = "cribble-codegen", version = "=0.0.1" }
+cribble-derive = { path = "cribble-derive", version = "=0.0.1" }
+cribble-model = { path = "cribble-model", version = "=0.0.1", default-features = false }
+cribble-sql = { path = "cribble-sql", version = "=0.0.1", default-features = false }
 
 # Text and bytes in the public API.
 packvec = { version = "0.3", default-features = false }
