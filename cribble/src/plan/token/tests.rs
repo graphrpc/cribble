@@ -699,6 +699,81 @@ described!(Wide: Ready {
 
 keyed!(Wide, i64, (ID: i64));
 
+described!(Edges: Ready {
+  0 ID id: i64, Never;
+  1 SIGNED signed: Num<'I', 16, 0>, Never;
+  2 UNSIGNED unsigned: Num<'U', 16, 0>, Never;
+  3 PRICE price: Num<'D', 5, 2>, Never;
+  4 LOOSE loose: Num<'X', 0, 0>, Never;
+  5 VAST vast: Num<'U', { u32::MAX }, 0>, Never;
+} []);
+
+keyed!(Edges, i64, (ID: i64));
+
+/// Each row is compared with the number in a token, which takes the square of its length: one that is
+/// longer than any of its type is no row's.
+#[test]
+fn a_number_in_a_token_is_no_longer_than_its_type_has_them() {
+  let longer = Some(Rejection::Token(TokenFault::OtherOrder));
+  let (byte, end) = (1 << 23, i128::from(i64::MAX));
+  for (at, kept, refused) in [
+    (
+      Edges::SIGNED.at(),
+      [n(32_767, 0), n(-32_768, 0)],
+      [n(32_768, 0), n(-32_769, 0)],
+    ),
+    // 65,535 has three bytes, one of them for its sign
+    (
+      Edges::UNSIGNED.at(),
+      [n(65_535, 0), n(byte - 1, 0)],
+      [n(byte, 0), n(-byte - 1, 0)],
+    ),
+    // so have 999.99 and -999.99
+    (
+      Edges::PRICE.at(),
+      [n(99_999, 2), n(-99_999, 2)],
+      [n(byte, 2), n(-byte - 1, 2)],
+    ),
+    (
+      Edges::ID.at(),
+      [n(end, 0), n(-end - 1, 0)],
+      [n(end + 1, 0), n(-end - 2, 0)],
+    ),
+  ] {
+    let asked = Asked::new([Path::<Edges, i64>::over(at).asc()]);
+    let id = (asked.order.keys().len() > 1).then_some(Some(n(7, 0)));
+    let why = |v| {
+      let row = iter::once(Some(v)).chain(id);
+      let text = asked.text(&row.flat_map(spelled).collect::<Vec<_>>());
+      asked.form().read(&text, &Limits::caps()).err()
+    };
+    for v in kept {
+      assert_eq!(why(v), None, "{v:?} at {at:?}")
+    }
+    for v in refused {
+      assert_eq!(why(v), longer, "{v:?} at {at:?}")
+    }
+  }
+  // 750 bytes over 10^1792, which the limits of a client let pass
+  let long = [&[3, 0x80, 14, 0xee, 5, 1][..], &[7; 749], &[3, 0, 1, 7]].concat();
+  let why = |at, values: &[u8]| {
+    let asked = Asked::new([Path::<Edges, i64>::over(at).asc()]);
+    let form = asked.form();
+    form.read(&asked.text(values), &Limits::untrusted()).err()
+  };
+  assert_eq!(why(Edges::ID.at(), &long[..long.len() - 4]), longer);
+  assert_eq!(why(Edges::PRICE.at(), &long), longer);
+  // a type that does not say what it holds has each
+  assert_eq!(why(Edges::LOOSE.at(), &long), None)
+}
+
+/// The sign of an unsigned type is one bit more than it can count.
+#[test]
+fn the_widest_type_has_a_longest_value() {
+  let asked = Asked::new([Edges::VAST.asc()]);
+  assert_eq!(asked.order.keys()[0].widest(), Some(1 << 29))
+}
+
 /// An order says how long its longest token is, some row reaches that, and none passes it.
 #[test]
 fn no_token_is_longer_than_its_order_says() {

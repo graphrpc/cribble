@@ -1,16 +1,17 @@
 use super::*;
 use crate::{
-  Answer, Cell, Composite, Entity, FieldRef, Matcher, Members, Nanos, NullOrder, Parts, Path,
-  Policy, Reason, Request, Row, Scalar, Settings, Take, TokenFault, Verdict, Whole,
+  Answer, Cell, Composite, Entity, FieldRef, Link, Matcher, Members, Nanos, NullOrder, One, Parts,
+  Path, Policy, Reason, Request, Row, Scalar, Settings, Take, TokenFault, Verdict, Whole,
   fixture::entities::*,
   guard::{Anywhere, Ready},
   input::{Direction, Nulls, Presence},
-  kind, ops,
+  kind, ops, pair,
   path::Never,
   plan::{MadeFrom, orders::*},
+  policy::TestUse,
   rejection::*,
 };
-use core::cell::RefCell;
+use core::{cell::RefCell, marker::PhantomData};
 use cribble_model::PolicyWord;
 use std::{format, string::String, vec};
 
@@ -569,6 +570,59 @@ fn a_refused_key_tells_nothing_of_what_lies_in_it() {
   }
   let named = check(&gate, Request::list().order([serial.asc()])).map(drop);
   assert_eq!(named, refused(serial.at(), Use::Order))
+}
+
+// It names a row of the one above.
+described!(Folder: Ready { 0 SERIAL serial: i64, Never; } [Folder::FILED]);
+
+keyed!(Folder, i64, (SERIAL: i64));
+
+impl Folder {
+  const FILED: Link<Folder, Filed, One> = Link::reference(
+    0,
+    "filed",
+    &[pair(Folder::SERIAL, Filed::PRIVATE.then(Private::SERIAL))],
+  );
+}
+
+/// One row of an entity, whose key is 7.
+struct Seven<E>(PhantomData<E>);
+
+impl<E: Members> Row for Seven<E> {
+  type Of = E;
+
+  fn cell(&self, n: u16) -> Cell<'_> {
+    let m = &Meta::of::<E>().members()[usize::from(n)];
+    match m.inside() {
+      Some(_) => Cell::Row(&Seven::<Private>(PhantomData)),
+      None => Cell::Value(<i64 as Scalar>::lower(&7).into()),
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+/// Nor does whoever asks for a row by its key name the members of that key.
+#[test]
+fn a_refused_key_of_named_rows_tells_no_more() {
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let private = FieldPath::new(Meta::of::<Filed>(), Filed::PRIVATE.at());
+  let usage = Use::Test(TestUse::new(Op::In, false, false));
+  let refused = Rejection::Refused(RefusedRejection::new(private, usage));
+  for request in [
+    Request::<Filed>::by_id(&7),
+    Request::by_ids(&[7, 8]),
+    Request::by_rows([&Seven::<Filed>(PhantomData)]),
+    Request::targets(Folder::FILED, [&Seven::<Folder>(PhantomData)]),
+  ] {
+    let why = check(&gate, request).map(drop).unwrap_err();
+    assert_eq!(why, refused);
+    let said = format!("{why}");
+    assert!(!said.contains("serial"), "{said}")
+  }
 }
 
 pub(crate) struct When;
