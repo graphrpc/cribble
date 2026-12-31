@@ -7,9 +7,9 @@ use crate::{
 use cribble_model::{Of, WORDS, inputs};
 use std::{format, rc::Rc, string::String};
 
-/// The fields of an input and their types, as they are written.
+/// The fields of an input, their wire names, and their types, as they are written.
 pub(super) trait Listed {
-  const FIELDS: &'static [(&'static str, &'static str)];
+  const FIELDS: &'static [(&'static str, &'static str, &'static str)];
 }
 
 /// Nothing is known of it.
@@ -53,11 +53,17 @@ fn the_structs_are_the_facts() {
     assert_eq!((input.name(), input.params()), (name, params));
     let fields: Vec<_> = fields
       .iter()
-      .map(|(name, of)| (*name, of.replace(' ', "")))
+      .map(|(name, wire, of)| (*name, *wire, of.replace(' ', "")))
       .collect();
     let facts: Vec<_> = input
       .fields()
-      .map(|field| (field.rust(), written(field.of(), params).replace(' ', "")))
+      .map(|field| {
+        (
+          field.rust(),
+          field.wire(),
+          written(field.of(), params).replace(' ', ""),
+        )
+      })
       .collect();
     assert_eq!(fields, facts, "{name}")
   }
