@@ -111,10 +111,14 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       }
       let owner = |m: u32| {
         let there = self.set.list(&self.set.tables[m as usize], list.at)?;
-        let owner = self.owner(there, made);
         let is_here = self.is_one_table(there, &list, made) && (there.name.is_made() || !is_view);
+        if !is_here || self.unknown_like(m).is_some() {
+          return None;
+        }
+        let owner = self.owner(there, made);
+        // whether it owes a name is asked last: that goes through every mapping
         let is_owner = !self.table(owner).is_view() && !self.owes_table(owner, list.at);
-        (is_here && is_owner && self.unknown_like(m).is_none()).then_some(owner)
+        is_owner.then_some(owner)
       };
       let mut others = self.others(n).filter_map(owner).filter(|m| *m != n);
       let Some(other) = others.next() else {

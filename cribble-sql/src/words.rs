@@ -124,6 +124,13 @@ pub(crate) fn whole(list: Option<Steps>, at: Steps) -> Steps {
   list.map_or(at, |list| join(list, at).unwrap_or(list))
 }
 
+/// What of a way lies in the elements of that collection. `None`: it does not lead into them.
+pub(crate) fn behind(list: Steps, at: Steps) -> Option<Steps> {
+  let hops = at.iter().skip(list.len());
+  at.starts_with(&list)
+    .then(|| hops.fold(Steps::NONE, |way, hop| way.then(Steps::one(hop))))
+}
+
 /// Each way with which this one begins, the shortest first, and itself last.
 pub(crate) fn begins(at: Steps) -> impl Iterator<Item = Steps> {
   (0..at.len()).scan(Steps::NONE, move |way, i| {

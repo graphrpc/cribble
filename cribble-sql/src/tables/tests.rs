@@ -20,6 +20,7 @@ const OLD_BOARDS: Name<Board> = Name::new("old_board");
 const NESTS: Name<Nest> = Name::new("nest");
 const METERS: Name<Meter> = Name::new("meter");
 const ALBUMS: Name<Album> = Name::new("album");
+const GUESTS: Name<Guest> = Name::new("guest");
 
 fn bare() -> Builder<Sqlite> {
   Tables::builder(Sqlite)
@@ -55,6 +56,22 @@ fn plan(table: Table<Plan>) -> Table<Plan> {
 
 fn board(table: Table<Board>) -> Table<Board> {
   table.lacks(Board::TIES.each(Tie::ISSUE))
+}
+
+/// A composite in its elements has a relation.
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+struct Guest {
+  #[cribble(key)]
+  id: i64,
+  stays: Vec<Stay>,
+}
+
+#[derive(Clone, cribble::Composite)]
+struct Stay {
+  // not in the same place as the collection
+  home: Home,
+  night: i64,
 }
 
 /// A set as lines.
@@ -397,6 +414,15 @@ fn one_set_for_each_fault() {
     there().with(plans().lacks(Plan::PROJECT_ID)),
     "plan: Plan.project_id is lacked by this table, and Plan.project compares it: `lacks` takes \
      the relation out as well, and `reads` names another table for it",
+  );
+
+  let homeless = || Elements::new().lacks(Stay::HOME);
+  let guests = |stays| Table::new(GUESTS).elements(Guest::STAYS, stays);
+  let owner = || Guest::STAYS.each(Stay::HOME.to(Home::OWNER));
+  one(
+    there().with(guests(homeless()).enforced(owner())),
+    there().with(guests(Elements::new()).enforced(owner())),
+    "guest: Guest.stays.home.owner is lacked by this table, and `enforced` names it",
   );
 
   // NoTable, WhichTable, Unknown
@@ -1195,6 +1221,85 @@ view with_number
   no text null
 ";
   assert_eq!(lines(set.with(view.column(number, "no"))), expected);
+}
+
+/// What is said of a relation stands with the table's own words, and what its elements lack does not.
+#[test]
+fn a_relation_in_an_element() {
+  type Say = fn(Table<Guest>) -> Table<Guest>;
+  fn owner() -> cribble::Link<Guest, Project, cribble::Many> {
+    Guest::STAYS.each(Stay::HOME.to(Home::OWNER))
+  }
+  let words: [(&str, Say); 4] = [
+    ("reads", |table| table.reads(owner(), PROJECTS)),
+    ("enforced", |table| table.enforced(owner())),
+    ("unindexed", |table| table.unindexed(owner())),
+    ("lacks", |table| table.lacks(owner())),
+  ];
+  let projects = || builder().with(project(Table::new(PROJECTS)));
+  let homeless = || Elements::new().lacks(Stay::HOME);
+  let guests = || Table::new(GUESTS).elements(Guest::STAYS, homeless());
+  for (word, say) in words {
+    // it is told that alone, though no table has what the relation leads to
+    let told = "guest: Guest.stays.home.owner is lacked by this table, and";
+    assert_eq!(
+      lines(builder().with(say(guests()))),
+      format!("{told} `{word}` names it")
+    )
+  }
+
+  // one that is like it lacks the same, until it names the relation
+  let view = || Table::view(Name::new("seen_guest")).like(GUESTS);
+  let alone = lines(projects().with(guests()).with(view()));
+  let without = "\
+view seen_guest
+  id i64
+  Guest.stays: guest_stays
+    guest_id i64
+    position i64
+    night i64
+";
+  assert!(alone.ends_with(without), "{alone}");
+  let whole = "\
+view seen_guest
+  id i64
+  Guest.stays: guest_stays
+    guest_id i64
+    position i64
+    home_city text null
+    home_owner_id i64 null
+    home_spot_x f64 null
+    home_spot_y f64 null
+    night i64
+  Guest.stays.home.owner -> project
+";
+  let named = view().reads(owner(), PROJECTS);
+  let named = lines(projects().with(guests()).with(named));
+  assert!(named.ends_with(whole), "{named}");
+  // and with words of its own about the elements beside it
+  let seen = Elements::new()
+    .table("seen_stays")
+    .column(Stay::NIGHT, "no");
+  let named = view().elements(Guest::STAYS, seen);
+  let named = lines(
+    projects()
+      .with(guests())
+      .with(named.reads(owner(), PROJECTS)),
+  );
+  let seen = whole
+    .replace("guest_stays", "seen_stays")
+    .replace("night", "no");
+  assert!(named.ends_with(&seen), "{named}");
+  // its own elements lack it, whatever it names
+  let wrong = view().elements(Guest::STAYS, homeless());
+  assert_eq!(
+    lines(
+      projects()
+        .with(guests())
+        .with(wrong.reads(owner(), PROJECTS))
+    ),
+    "seen_guest: Guest.stays.home.owner is lacked by this table, and `reads` names it"
+  );
 }
 
 /// Two tables and a view of one entity, each of which says nothing of where the elements lie (0),
