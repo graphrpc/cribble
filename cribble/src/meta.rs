@@ -5,6 +5,7 @@ use crate::{
   filter::RawFilter,
   guard::{Anywhere, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
   link::RawLink,
+  memory::Memory,
   ops::{HasEq, HasOrd, OpsOnWhole},
   path::{Hop, Never, NullState, Path, Steps, Stored},
   sealed::Sealed,
@@ -16,7 +17,7 @@ use core::{
   marker::PhantomData,
 };
 use cribble_model::{MAX_KEY_PARTS, NullPlace, PolicyWord, is_name};
-use std::{vec, vec::Vec};
+use std::alloc::Global;
 use vitrina::View;
 
 #[cfg(test)]
@@ -467,18 +468,23 @@ impl Meta {
     }
   }
 
-  /// This type and those of the composites in it, each once: one that holds itself has no end.
-  pub(crate) fn within(&'static self) -> Vec<&'static Self> {
-    let (mut all, mut next) = (vec![self], 0);
-    while let Some(of) = all.get(next).copied() {
-      for inside in of.members().iter().filter_map(MemberMeta::inside) {
-        if !all.contains(&inside) {
-          all.push(inside)
+  /// Whether `f` holds for this type or for one of the composites in it, each asked once: one that
+  /// holds itself has no end. `None` where they are more than 64 types, which are not all asked.
+  pub(crate) fn any_within(&'static self, f: impl Fn(&'static Self) -> bool) -> Option<bool> {
+    let (mut all, mut len, mut next) = ([self; 64], 1, 0);
+    while next < len {
+      if f(all[next]) {
+        return Some(true);
+      }
+      for inside in all[next].members().iter().filter_map(MemberMeta::inside) {
+        if !all[..len].contains(&inside) {
+          *all.get_mut(len)? = inside;
+          len += 1
         }
       }
       next += 1
     }
-    all
+    Some(false)
   }
 
   /// The same at another address: a debug build may hold a constant in several places.
@@ -512,7 +518,15 @@ impl fmt::Debug for Meta {
 }
 
 /// Makes an entity's guard. `None`: the value is of another type than its context.
-pub(crate) type GuardFn = fn(&dyn Any) -> Option<RawFilter>;
+pub(crate) type GuardFn = for<'m> fn(&dyn Any, Memory<'m>) -> Option<MadeGuard<'m>>;
+
+/// A guard as its entity makes it.
+pub enum MadeGuard<'m> {
+  /// On the heap, by [`Guarded`].
+  Heap(RawFilter),
+  /// In the memory that was lent, by [`GuardIn`].
+  Memory(RawFilter<Memory<'m>>),
+}
 
 /// What a type is, out of its guard word.
 #[vitrina::variants(suffix = Standing, view(view = none, skip(get)))]
@@ -547,8 +561,8 @@ impl<T: Entity<Guarding = Ready>> Stands<T> for Ready {
 }
 
 impl<T: Guarded<By = By>, By: Clone + Send + Sync + 'static> Stands<T> for NeedsGuard<By> {
-  const STANDING: Standing = rows::<T>(Some(|by| {
-    by.downcast_ref().map(|by| T::guard(by).into_raw())
+  const STANDING: Standing = rows::<T>(Some(|by, memory| {
+    by.downcast_ref().map(|by| T::made(by, memory))
   }));
 }
 
@@ -569,7 +583,7 @@ const fn rows<T: Entity>(guard: Option<GuardFn>) -> Standing {
 }
 
 /// A type with members: an entity or a composite.
-pub trait Members: Row + Sized + 'static {
+pub trait Members: Row<Entity = Self> + Sized + 'static {
   /// Its one guard word: [`Ready`] or [`NeedsGuard`] of an entity, [`Anywhere`] or [`Inside`] of a
   /// composite.
   type Guarding: Stands<Self>;
@@ -594,7 +608,8 @@ pub trait Entity: Members<Guarding: OfRows> {
   const UNIQUE: &'static [&'static [Steps]] = &[];
 }
 
-/// An entity whose rows are seen through a guard.
+/// An entity whose rows are seen through a guard. [`GuardIn`] is for one that asks nothing of the
+/// heap.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` says `guarded`, and has no guard",
   note = "write `impl Guarded for {Self}`, or say `#[cribble(unguarded)]`"
@@ -605,6 +620,39 @@ pub trait Guarded: Entity<Guarding = NeedsGuard<Self::By>> {
 
   /// The condition that every row meets which is ever seen.
   fn guard(by: &Self::By) -> Filter<Self>;
+
+  #[doc(hidden)]
+  fn made<'m>(by: &Self::By, _: Memory<'m>) -> MadeGuard<'m> {
+    MadeGuard::Heap(Self::guard(by).into_raw())
+  }
+}
+
+/// The same for a guard that asks nothing of the heap: it is made in memory that is lent to it, and
+/// that it hands to its operators. An entity writes one of the two, and [`Guarded`] follows from
+/// this one.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` says `guarded`, and has no guard",
+  note = "write `impl Guarded for {Self}`, or say `#[cribble(unguarded)]`"
+)]
+pub trait GuardIn: Entity<Guarding = NeedsGuard<Self::By>> {
+  /// What the guard is made from: who asks, for which tenant.
+  type By: Clone + Send + Sync + 'static;
+
+  /// The condition that every row meets which is ever seen:
+  /// `Issue::TEAM.within(memory).eq(by.team)`.
+  fn guard_in<'m>(by: &Self::By, memory: Memory<'m>) -> Filter<Self, Memory<'m>>;
+}
+
+impl<T: GuardIn> Guarded for T {
+  type By = <T as GuardIn>::By;
+
+  fn guard(by: &Self::By) -> Filter<Self> {
+    T::guard_in(by, &Global).copy_in(Global)
+  }
+
+  fn made<'m>(by: &Self::By, memory: Memory<'m>) -> MadeGuard<'m> {
+    MadeGuard::Memory(T::guard_in(by, memory).into_raw())
+  }
 }
 
 /// A type whose values are parts of rows, with members of their own.

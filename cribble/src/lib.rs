@@ -40,7 +40,7 @@ pub use number::{Limbs, Number};
 pub use ops::OpSet;
 pub use path::{Path, Steps};
 pub use row::{Cell, Row};
-pub use scalar::{Lift, Scalar};
+pub use scalar::{Lift, LiftIn, Scalar};
 pub use settings::{NullOrder, Settings};
 pub use shape::{Compared, Item, List, ListKind, ListOf, Nullable, Set, SetOf, Shape};
 pub use value::{BadKind, BadValue, Nanos, Unstorable, ValueRef};
@@ -53,6 +53,8 @@ mod field;
 mod filter;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod link;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod memory;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod meta;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -79,7 +81,10 @@ pub use {
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged},
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
-  meta::{Composite, Entity, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaFn, Parts, Whole},
+  memory::{Memory, OutOfMemory},
+  meta::{
+    Composite, Entity, GuardIn, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaFn, Parts, Whole,
+  },
   number::{BadNumber, Fit, NumberBuf},
   op::{Op, Quant},
   policy::{CursorUse, FieldRef, InsideUse, Policy, TestUse, Use, Verdict},

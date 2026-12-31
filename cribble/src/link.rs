@@ -4,12 +4,13 @@ use crate::{
   guard::ReachedFrom,
   meta::{Composite, Entity, KeyPaths, Members, Meta, MetaFn, Whole},
   ops::HasEq,
-  path::{Hop, Of, Path, Steps, Stored, marked},
+  path::{Heap, Hop, Of, Path, Steps, Stored, marked},
   sealed::Sealed,
   shape::{Compared, List, Shape},
 };
 use core::{fmt, marker::PhantomData};
 use cribble_model::{MAX_PAIRS, MAX_STEPS, PolicyWord};
+use std::alloc::Allocator;
 use vitrina::View;
 
 #[cfg(test)]
@@ -241,16 +242,17 @@ impl RawLink {
   ///
   /// Its own word decides. Without one it is restricted where the type that states it is closed, and
   /// where a pair ties a restricted member to an open one: a question beyond the relation would tell
-  /// the restricted one's value. Two restricted sides tell nothing that a client may name.
+  /// the restricted one's value. Two restricted sides tell nothing that a client may name. A member
+  /// that follows from a composite of more than 64 types may be either, and so restricts as well.
   pub fn is_restricted(&self) -> bool {
     let (root, to) = (self.root(), self.to());
     match self.policy {
       PolicyWord::Unsaid => {
-        (self.by)().restricts(PolicyWord::Unsaid)
-          || self
-            .pairs()
-            .iter()
-            .any(|p| root.hides(self.way.then(p.mine)) != to.hides(p.its))
+        let differ = |p: &RawPair| {
+          let sides = root.hides(self.way.then(p.mine)).zip(to.hides(p.its));
+          sides.is_none_or(|(mine, its)| mine != its)
+        };
+        (self.by)().restricts(PolicyWord::Unsaid) || self.pairs().iter().any(differ)
       }
       word => root.restricts(word),
     }
@@ -268,38 +270,51 @@ impl fmt::Debug for RawLink {
 
 impl Meta {
   /// Whether that member is restricted: by its own word, by one on the way to it, or by one of a
-  /// member that it follows from.
-  fn hides(&'static self, at: Steps) -> bool {
+  /// member that it follows from. `None` where one of those cannot be looked through.
+  fn hides(&'static self, at: Steps) -> Option<bool> {
     let mut here = Some(self);
-    at.iter().any(|hop| {
+    for hop in at.iter() {
       let (Some(of), Hop::Member(n)) = (here, hop) else {
-        return false;
+        continue;
       };
       let Some(m) = of.members().get(usize::from(n)) else {
-        return false;
+        continue;
       };
       here = m.inside();
-      of.restricts(m.policy()) || m.derived().iter().any(|from| of.tells(*from))
-    })
+      if of.restricts(m.policy()) {
+        return Some(true);
+      }
+      for from in m.derived() {
+        if of.tells(*from)? {
+          return Some(true);
+        }
+      }
+    }
+    Some(false)
   }
 
   /// Whether whoever knows that member knows something restricted: a composite has each of its own
-  /// members in it.
-  fn tells(&'static self, n: u16) -> bool {
-    self.members().get(usize::from(n)).is_some_and(|m| {
-      let any = |of: &&Self| of.members().iter().any(|m| of.restricts(m.policy()));
-      self.restricts(m.policy()) || m.inside().is_some_and(|of| of.within().iter().any(any))
-    })
+  /// members in it. `None` where they are too many.
+  fn tells(&'static self, n: u16) -> Option<bool> {
+    let Some(m) = self.members().get(usize::from(n)) else {
+      return Some(false);
+    };
+    if self.restricts(m.policy()) {
+      return Some(true);
+    }
+    let any = |of: &'static Self| of.members().iter().any(|m| of.restricts(m.policy()));
+    m.inside().map_or(Some(false), |of| of.any_within(any))
   }
 }
 
-/// A relation from `S` to rows of `T`: to [`One`] or to [`Many`].
+/// A relation from `S` to rows of `T`. `M` says to how many: to [`One`] or to [`Many`]. `A` is the
+/// memory of the filters that its operators make, as a path's is.
 ///
 /// Whatever makes one panics, and so a constant does not compile, where its pairs do not name what
 /// they have to, or where a way gets more than eight steps.
 #[derive(View)]
 #[view(view = none)]
-pub struct Link<S, T, A> {
+pub struct Link<S, T, M, A = Heap> {
   /// The steps to its rows.
   #[view(get(by = copy, const, vis = pub(crate)))]
   at: Steps,
@@ -307,16 +322,35 @@ pub struct Link<S, T, A> {
   #[view(get(by = copy, const))]
   raw: RawLink,
   #[view(skip(get))]
-  of: Of<(S, T, A)>,
+  alloc: A,
+  #[view(skip(get))]
+  of: Of<(S, T, M)>,
 }
 
-marked!(Link < S, T, A > at);
+marked!(Link < S, T, M; A > at);
 
-impl<S, T, A> Link<S, T, A> {
+impl<S, T, M, A> Link<S, T, M, A> {
+  /// The same relation, whose operators make their filters in that memory, as [`Path::within`].
+  pub fn within<B: Allocator + Clone>(self, alloc: B) -> Link<S, T, M, B> {
+    Link {
+      at: self.at,
+      raw: self.raw,
+      alloc,
+      of: PhantomData,
+    }
+  }
+
+  pub(crate) fn into_alloc(self) -> A {
+    self.alloc
+  }
+}
+
+impl<S, T, M> Link<S, T, M> {
   const fn over(raw: RawLink) -> Self {
     Self {
       at: Steps::one(Hop::Relation(raw.number)),
       raw,
+      alloc: Heap,
       of: PhantomData,
     }
   }
@@ -405,7 +439,7 @@ impl<S: Members, T: Entity> Link<S, T, Many> {
   }
 }
 
-impl<S: Entity, T: Entity, A> Link<S, T, A> {
+impl<S: Entity, T: Entity, M> Link<S, T, M> {
   const fn turned(self, number: u16, name: &'static str, one: bool) -> RawLink {
     assert!(!self.raw.back, "a way back is made from the reference");
     RawLink {
@@ -442,11 +476,11 @@ impl<S: Entity, T: Entity, A> Link<S, T, A> {
 }
 
 /// A composite's relation, seen from the row that has the composite `before` it.
-const fn lift<R: Members, C, T, A, B>(
+const fn lift<R: Members, C, T, M, N>(
   before: Steps,
-  link: Link<C, T, A>,
+  link: Link<C, T, M>,
   one: bool,
-) -> Link<R, T, B> {
+) -> Link<R, T, N> {
   let raw = RawLink {
     root: Meta::of::<R>,
     way: before.then(link.raw.way),
@@ -456,13 +490,14 @@ const fn lift<R: Members, C, T, A, B>(
   Link {
     at: before.then(link.at),
     raw: raw.short(),
+    alloc: Heap,
     of: PhantomData,
   }
 }
 
 impl<R: Members, C: Composite, N> Path<R, Whole<C>, N> {
   /// The composite's relation, seen from here.
-  pub const fn to<T, A>(self, link: Link<C, T, A>) -> Link<R, T, A>
+  pub const fn to<T, M>(self, link: Link<C, T, M>) -> Link<R, T, M>
   where
     N: Stored,
     C::Guarding: ReachedFrom<R::Guarding>,

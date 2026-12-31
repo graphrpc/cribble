@@ -1,6 +1,6 @@
 use super::*;
 use crate::{FieldPath, fixture::entities::*};
-use std::{format, string::String, vec::Vec};
+use std::{alloc::Global, format, string::String, vec::Vec};
 
 /// A relation in one line: `<-` is read against the reference, and `!` is what a policy is told.
 fn line(link: &RawLink) -> String {
@@ -94,6 +94,24 @@ fn a_relation_says_what_it_was_told() {
   assert_eq!(raw(back.open().raw()), (false, open));
 }
 
+/// A walk notes 64 types. Of a member that follows from more of them nobody can say whether it
+/// tells something, so its relation is kept back whatever the other side is.
+#[test]
+fn a_relation_that_cannot_be_judged_is_restricted() {
+  fn by<T: Composite>() -> [bool; 2] {
+    [Desk::TENANT, Desk::OWNER_ID].map(|its| {
+      let by = Link::<Around<T>, Desk, Many>::join(0, "by", &[pair(Around::MARK, its)]);
+      by.raw().is_restricted()
+    })
+  }
+  // beside an open member, and beside a restricted one
+  assert_eq!(by::<Shift>(), [false, true]);
+  assert_eq!(by::<Place>(), [true, false]);
+  assert_eq!(by::<SixtyThree<Shift>>(), [false, true]);
+  assert_eq!(by::<SixtyThree<Place>>(), [true, false]);
+  assert_eq!(by::<Around<SixtyThree<Shift>>>(), [true, true]);
+}
+
 #[test]
 fn a_composites_relation_is_seen_from_its_holder() {
   let work = User::WORK.to(Place::KEEPER).raw();
@@ -117,4 +135,14 @@ fn a_composites_relation_is_seen_from_its_holder() {
     line(&batch),
     "Issue.labels! -> many Label: Issue.batch.label_ids=Label.id"
   );
+}
+
+#[test]
+fn a_way_is_the_same_in_another_memory() {
+  let ways = (
+    Issue::PROJECT.then(Project::NAME),
+    Issue::FILED.to(Place::KEEPER),
+  );
+  let there = (ways.0.within(&Global), ways.1.within(&Global));
+  assert_eq!(format!("{there:?}"), format!("{ways:?}"));
 }
