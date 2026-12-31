@@ -11,18 +11,39 @@ extern crate alloc as std;
 extern crate std;
 
 // A crate that no line names is not loaded, and a build without a heap would not see it.
+use cribble as _;
+use cribble_model as _;
 use packvec as _;
 
 mod dialect;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod elements;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod encode;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod fault;
+#[cfg(any(feature = "std", feature = "alloc"))]
 #[doc(hidden)]
 pub mod form;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod index;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod name;
 mod param;
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod samples;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod sqlite;
 mod storage;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod table;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[doc(hidden)]
+pub mod tables;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod text;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod words;
 
 pub use dialect::{Dialect, Sqlite};
 pub use param::Param;
@@ -32,7 +53,22 @@ pub use storage::{
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-pub use form::{Encoded, LengthMisfit, LongMisfit, Misfit};
+pub use {
+  elements::Elements,
+  encode::{EncodeError, EncodeReason},
+  fault::{
+    DisagreeFault, Fault, Faults, ForAllFault, GuardedFault, IdleFault, LackedFault, Lies,
+    NameFault, NoTableFault, OfViewFault, ParentFault, Place, SameCheckFault, SameColumnFault,
+    SameTableFault, SharedFault, TwiceFault, UnfitFault, UnknownFault, UnlikeFault, UnsaidFault,
+    WhichTableFault,
+  },
+  form::{Encoded, LengthMisfit, LongMisfit, Misfit, Unfit},
+  index::Index,
+  name::{Name, TableName},
+  table::{Part, Table},
+  tables::{Builder, Tables},
+  words::Word,
+};
 
 mod sealed {
   /// Only this crate says what is one.

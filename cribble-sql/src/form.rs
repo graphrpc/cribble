@@ -71,6 +71,30 @@ pub struct SetWide {
   u64s: Option<Storage>,
 }
 
+impl SetWide {
+  /// Nothing is said: a `u64` lies in an integer, and each instant has to say its unit.
+  pub(crate) const fn new() -> Self {
+    Self {
+      instants: None,
+      u64s: None,
+    }
+  }
+
+  /// Whether an instant can lie so.
+  pub(crate) fn fits_instants(form: Storage) -> bool {
+    Values::numbers(KindName::Time, Holds::UNSTATED)
+      .fits(form)
+      .is_ok()
+  }
+
+  /// Whether a `u64` can.
+  pub(crate) fn fits_u64s(form: Storage) -> bool {
+    Values::numbers(KindName::Number, Holds::unsigned(64))
+      .fits(form)
+      .is_ok()
+  }
+}
+
 /// Why a member cannot lie in a form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
 #[view(view = copy)]
@@ -239,6 +263,15 @@ struct Values {
 }
 
 impl Values {
+  const fn numbers(kind: KindName, holds: Holds) -> Self {
+    Self {
+      kind: Some(kind),
+      holds,
+      length: Length::UNSTATED,
+      names: None,
+    }
+  }
+
   /// The nearer word wins: the column's own, else the set's, else the default.
   fn form(self, named: Option<Storage>, set: SetWide) -> Result<Form, Unfit> {
     let storage = match named {
@@ -464,7 +497,69 @@ fn digits<A: Allocator + Clone>(n: &Number<'_>, alloc: A) -> Result<Vec<u8, A>, 
   Ok(digits)
 }
 
+impl fmt::Display for Unfit {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::NoWidth => "its type does not say which numbers it holds",
+      Self::NoUnit => "it is an instant, and its unit is said nowhere",
+      Self::Kind => "that form is for other values",
+      Self::Scale => "its scale is another",
+      Self::Narrow => "one of its values would have no room there",
+      Self::Enumerated => "an enum says itself how it is stored",
+    })
+  }
+}
+
 impl Form {
+  /// Whether a composite or a collection is there.
+  pub(crate) const PRESENCE: Self = Self {
+    storage: Storage::Bool,
+    of: Values::numbers(KindName::Bool, Holds::UNSTATED),
+  };
+
+  /// Where an element stands.
+  pub(crate) const POSITION: Self = Self {
+    storage: Storage::I64,
+    of: Values::numbers(KindName::Number, Holds::signed(64)),
+  };
+
+  /// Whether a check of the values can say more than the form does: the numbers or the names of an
+  /// enum that takes no others, the declared flags, the range of a number that is narrower than its
+  /// column, the length of a text or of bytes that the form does not name.
+  pub(crate) fn has_checkable_values(&self) -> bool {
+    let Values {
+      kind,
+      holds,
+      length,
+      names,
+    } = self.of;
+    if let Some(names) = names {
+      return !names.is_open();
+    }
+    if matches!(kind, Some(KindName::Text | KindName::Bytes)) {
+      let is_named = matches!(self.storage, Storage::Blob(form) if form.length().is_some());
+      return length.most().is_some() && !is_named;
+    }
+    let form = self.storage.holds().map(|form| form.form());
+    match (holds.form(), form, self.storage) {
+      (HoldsForm::Flags(_), ..) => true,
+      (HoldsForm::Integer(of), Some(HoldsForm::Integer(form)), _) => {
+        // the largest number has as many bits as there are without the sign's
+        let most = |bits: u32, signed: bool| bits.saturating_sub(signed.into());
+        let has_less = most(of.bits(), of.signed()) < most(form.bits(), form.signed());
+        has_less || (form.signed() && !of.signed())
+      }
+      // 64 bits have room for 18 whole digits, and 128 for 38
+      (HoldsForm::Decimal(of), _, Storage::Coefficient(_)) => {
+        of.digits().is_some_and(|digits| digits <= 18)
+      }
+      (HoldsForm::Decimal(of), Some(HoldsForm::Decimal(form)), _) => {
+        (of.digits()).is_some_and(|digits| digits < form.digits().unwrap_or(39))
+      }
+      _ => false,
+    }
+  }
+
   /// The form of a member's column, or of an element's if the member is a collection. The column's
   /// own word wins over the set's, and that over the default.
   ///

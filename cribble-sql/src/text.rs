@@ -17,6 +17,11 @@ impl<A: Allocator + Clone> Text<A> {
     Self(Ok(Utf8BytesMut::new_in(alloc)))
   }
 
+  /// The same, and its memory.
+  pub(crate) fn into_whole(self) -> Result<Utf8BytesMut<A>, OutOfMemory> {
+    self.0
+  }
+
   /// The text, if all of it is here.
   pub fn as_str(&self) -> Result<&str, OutOfMemory> {
     self

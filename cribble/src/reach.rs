@@ -40,7 +40,7 @@ impl Reach {
   /// The relation at the end of a way from that type, which passes no other.
   ///
   /// It is refused where the way ends in none, and where it passes a second collection.
-  pub(crate) fn new(from: &'static Meta, at: Steps) -> Result<Self, Rejection> {
+  pub fn new(from: &'static Meta, at: Steps) -> Result<Self, Rejection> {
     Self::find(from, at).ok_or(Rejection::NotOne(NotOneRejection::new(FieldPath::new(
       from, at,
     ))))

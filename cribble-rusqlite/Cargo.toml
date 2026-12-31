@@ -22,7 +22,7 @@ cribble-sql = { workspace = true, features = ["std"] }
 rusqlite = { workspace = true }
 
 [dev-dependencies]
-cribble = { workspace = true, features = ["std"] }
+cribble = { workspace = true, features = ["derive", "std"] }
 rusqlite = { workspace = true, features = ["collation"] }
 
 [lints]

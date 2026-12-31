@@ -46,8 +46,19 @@ const fn is_plain(c: char) -> bool {
   c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// Whether the checks of two columns with these names could have one name, in whatever form each
+/// lies: their hashes are one, and so are the letters that stand before the hash of the longest word.
+pub(crate) fn is_level(a: &str, b: &str) -> bool {
+  fn begins(name: &str) -> impl Iterator<Item = char> {
+    let shown = |c| if is_plain(c) { c } else { '_' };
+    name.chars().map(shown).take(21)
+  }
+
+  hash(a) == hash(b) && begins(a).eq(begins(b))
+}
+
 /// The low half of the FNV-1a of 64 bits.
-fn hash(name: &str) -> u32 {
+pub(crate) fn hash(name: &str) -> u32 {
   name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
     (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
   }) as u32

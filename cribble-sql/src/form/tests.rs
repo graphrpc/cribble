@@ -147,6 +147,7 @@ const VALUES: &[EnumValue] = &[
 ];
 const BY_NAMES: EnumMeta = EnumMeta::by_name("State", VALUES);
 const BY_NUMBERS: EnumMeta = EnumMeta::by_number("State", VALUES);
+const OPEN: EnumMeta = EnumMeta::by_number("State", VALUES).with_unknown::<u32>();
 
 macro_rules! codecs {
   ($($name:ident $kind:ident $value:ty, $v:ident => $lower:expr, { $($said:tt)* };)*) => { $(
@@ -177,6 +178,9 @@ codecs! {
   };
   Numbered Number i64, v => Number::int(i128::from(*v)), {
     const ENUM: Option<&'static EnumMeta> = Some(&BY_NUMBERS);
+  };
+  Open Number i64, v => Number::int(i128::from(*v)), {
+    const ENUM: Option<&'static EnumMeta> = Some(&OPEN);
   };
   NumberedU32 Number i64, v => Number::int(i128::from(*v)), {
     const ENUM: Option<&'static EnumMeta> = Some(&BY_NUMBERS);
@@ -651,6 +655,51 @@ fn what_has_no_cell() {
     write(form("u64", "i64"), ValueRef::Time(Nanos::new(0))),
     Err(Misfit::Range)
   );
+}
+
+/// Where a check of the values can say more than the one of the form.
+#[test]
+fn what_a_check_can_say() {
+  for (of, word, can) in [
+    ("bool", "bool", false),
+    ("f64", "f64", false),
+    ("text", "text", false),
+    ("instant", "unix-ms", false),
+    ("bytes", "blob", false),
+    ("bytes(16)", "blob(16)", false),
+    ("flags(5)", "i64", true),
+    ("i32", "i64", true),
+    ("i64", "i64", false),
+    ("i64", "i72", true),
+    ("u32", "i64", true),
+    // below zero
+    ("u64", "i64", true),
+    ("u64", "i72", true),
+    ("u64", "u64", false),
+    ("u64", "u72", true),
+    // a type of no bits holds zero
+    ("i0", "i64", true),
+    ("i0", "i72", true),
+    ("u0", "i64", true),
+    ("i128", "i128", false),
+    ("i32", "text-number", false),
+    ("decimal(9,2)", "decimal(9,2)", false),
+    ("decimal(9,2)", "decimal(12,2)", true),
+    ("decimal(9,2)", "decimal(*,2)", true),
+    ("decimal(*,2)", "decimal(*,2)", false),
+    ("decimal(9,2)", "coefficient(2)", true),
+    ("decimal(9,2)", "text-number", false),
+  ] {
+    assert_eq!(form(of, word).has_checkable_values(), can, "{of} as {word}");
+  }
+
+  let is = |member: MemberMeta| {
+    let form = Form::of(&member, None, SetWide::default());
+    form.unwrap().has_checkable_values()
+  };
+  assert!(is(member::<Named>()) && is(member::<Numbered>()) && is(member::<NumberedU32>()));
+  assert!(is(member::<&str>().with_max(3)) && is(member::<Loose>()));
+  assert!(!is(member::<Open>()) && !is(member::<Digest>()) && !is(member::<&str>()));
 }
 
 /// Which numbers an enum has is for its `Lift` to say, and which are none of its type's for the form.
