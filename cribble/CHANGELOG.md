@@ -23,6 +23,7 @@
 - `Meta::id` gives a `MetaId`, which says whether two types are one and nothing else. A function that gives metadata is no longer public.
 - A gate checks a request: against its types, a policy, limits, and what a data source answers. No query is read before its guard is given.
 - A query tells of a row in memory whether it is in the answer: `Checked::matcher`.
+- `Link::steps` names a relation where its type is gone, as `Path::steps` names a member.
 - What a guard is made from need not be `Send` or `Sync`, so a server with a thread for each core may hold an `Rc` in it. A query can be sent to another thread, or shared with one, where its context and its memory can.
 - `#[derive(cribble::Scalar)]`, with the feature `derive`: an enum, a type over one other, a set of flags.
 - `Blob<T>` goes by the type that holds the bytes, packvec's `Bytes` where none is named: `Blob<[u8; 32]>` has one length, and `Blob<Vec<u8>>` keeps a row's own vector. `Octets` and `OctetsIn` say what can be read so.

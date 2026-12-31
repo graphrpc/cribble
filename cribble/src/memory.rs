@@ -21,7 +21,7 @@ impl fmt::Display for OutOfMemory {
 impl core::error::Error for OutOfMemory {}
 
 /// Growing a list can fail, and never ends the process.
-pub(crate) trait Room<T>: Sized {
+pub trait Room<T>: Sized {
   /// Puts one more behind the last.
   fn give(&mut self, v: T) -> Result<(), OutOfMemory>;
 

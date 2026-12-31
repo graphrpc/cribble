@@ -28,6 +28,22 @@ pub const fn is_name(name: &str) -> bool {
   !b.is_empty()
 }
 
+/// From a Rust name to the neutral one, letter by letter: `HTTPLog` is `http_log`. It takes no heap.
+pub fn snake_chars(rust: &str) -> impl Iterator<Item = char> {
+  rust.char_indices().flat_map(move |(i, x)| {
+    let before = rust[..i].chars().next_back();
+    let after = rust[i + x.len_utf8()..].chars().next();
+    let begins = x.is_ascii_uppercase()
+      && before.is_some_and(|b| {
+        b != '_' && (!b.is_ascii_uppercase() || after.is_some_and(|a| a.is_ascii_lowercase()))
+      });
+    begins
+      .then_some('_')
+      .into_iter()
+      .chain([x.to_ascii_lowercase()])
+  })
+}
+
 /// What a member may be asked. It decides the input a member takes, and never a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
 #[view(view = copy, as_str(const), rename_all = "snake_case")]

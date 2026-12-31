@@ -340,3 +340,41 @@ fn nothing_that_keeps_a_value_prints_it() {
   );
   assert!(!format!("{plan:?}").contains("777"));
 }
+
+#[test]
+fn a_type_has_the_numbers_that_it_says() {
+  let held = |v, scale, holds| is_held(&Number::int(v).over(scale), holds);
+  for (holds, scale, low, high) in [
+    (Holds::unsigned(8), 0, 0, 255),
+    (Holds::signed(8), 0, -128, 127),
+    (Holds::unsigned(64), 0, 0, u64::MAX.into()),
+    (Holds::signed(64), 0, i64::MIN.into(), i64::MAX.into()),
+    (Holds::decimal(4, 2), 2, -9_999, 9_999),
+    (
+      Holds::decimal(38, 0),
+      0,
+      1 - 10i128.pow(38),
+      10i128.pow(38) - 1,
+    ),
+  ] {
+    assert!(
+      held(low, scale, holds) && held(high, scale, holds),
+      "{holds:?}"
+    );
+    assert!(
+      !held(low - 1, scale, holds) && !held(high + 1, scale, holds),
+      "{holds:?}"
+    );
+    assert!(!held(0, scale + 1, holds), "{holds:?}");
+  }
+  let flags = Holds::flags(0b101);
+  assert!([0, 1, 4, 5].iter().all(|v| held(*v, 0, flags)));
+  assert!(
+    [2, 7, -1, 1 << 64, i128::MIN]
+      .iter()
+      .all(|v| !held(*v, 0, flags))
+  );
+  assert!(held(i128::MIN, 9, Holds::UNSTATED) && held(i128::MIN, 9, Holds::decimal_i128(9)));
+  assert!(!is_held(&Number::wide(&u128::MAX), Holds::decimal_i128(0)));
+  assert!(is_held(&Number::wide(&u128::MAX), Holds::unsigned(128)));
+}

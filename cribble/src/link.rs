@@ -317,7 +317,10 @@ impl Meta {
 #[view(view = none)]
 pub struct Link<S, T, M, A = Heap> {
   /// The steps to its rows.
-  #[view(get(by = copy, const, vis = pub(crate)))]
+  #[view(
+    get(by = copy, const, vis = pub(crate)),
+    get(name = steps, by = copy, const, doc = "They name the relation where its type is gone."),
+  )]
   at: Steps,
   /// The relation as [`Parts`](crate::Parts) take it.
   #[view(get(by = copy, const))]

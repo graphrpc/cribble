@@ -77,7 +77,7 @@ fn a_type_says_by_itself_how_it_is_lent() {
 /// Neither is ever the other without a word.
 #[test]
 fn octets_are_what_their_vector_says() {
-  let bytes = Bytes::copy_from_slice(&[1, 2, 3]);
+  let bytes = Bytes::try_copy_from_slice(&[1, 2, 3]).unwrap();
   assert_eq!(by_type(&vec![1u8, 2]), "a list of 1, 2");
   assert_eq!(by_type(&[1u8, 2]), "a list of 1, 2");
   assert_eq!(by_type(&Box::<[u8]>::from([1u8, 2])), "a list of 1, 2");
@@ -90,11 +90,11 @@ fn octets_are_what_their_vector_says() {
   );
   // of another type they are a list, and so are nulls among them
   assert_eq!(
-    by_type(&<packvec::Vec<_>>::from_slice(&[1i64, 2])),
+    by_type(&<packvec::Vec<_>>::try_copy_from_slice(&[1i64, 2]).unwrap()),
     "a list of 1, 2"
   );
   assert_eq!(
-    by_type(&<packvec::Vec<_>>::from_slice(&[Some(1u8), None])),
+    by_type(&<packvec::Vec<_>>::try_copy_from_slice(&[Some(1u8), None]).unwrap()),
     "a list of 1, null"
   );
 
@@ -204,13 +204,13 @@ fn a_row_over_a_parameter_reads_by_its_bounds() {
   let of_octets = Page {
     one: 1u8,
     many: vec![2],
-    packed: packvec::Vec::from_slice(&[3]),
+    packed: packvec::Vec::try_copy_from_slice(&[3]).unwrap(),
   };
   assert_eq!(page(&of_octets), ["1", "a list of 2", "bytes [3]"]);
   let of_texts = Page {
     one: Some("a"),
     many: vec![None],
-    packed: packvec::Vec::from_slice(&[Some("b")]),
+    packed: packvec::Vec::try_copy_from_slice(&[Some("b")]).unwrap(),
   };
   assert_eq!(
     page(&of_texts),

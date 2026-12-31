@@ -1,7 +1,7 @@
 //! The names that a definition gives, and the input that a member takes.
 use crate::{
   AskedAs, Definition, Member, Model, ModelError, NoFilterError, Ops, Place, Relation, Role, Shape,
-  Skip, Sort,
+  Skip, Sort, snake_chars,
 };
 use core::fmt;
 use std::{
@@ -258,16 +258,5 @@ pub fn constant(name: &str) -> String {
 
 /// From a Rust name to the neutral one: `HTTPLog` is `http_log`.
 pub fn snake(rust: &str) -> String {
-  let c: Vec<char> = rust.chars().collect();
-  let mut out = String::with_capacity(rust.len() + 4);
-  for (i, x) in c.iter().enumerate() {
-    let begins = i > 0 && x.is_ascii_uppercase() && c[i - 1] != '_';
-    if begins
-      && (!c[i - 1].is_ascii_uppercase() || c.get(i + 1).is_some_and(char::is_ascii_lowercase))
-    {
-      out.push('_');
-    }
-    out.push(x.to_ascii_lowercase());
-  }
-  out
+  snake_chars(rust).collect()
 }

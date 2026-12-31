@@ -21,7 +21,7 @@ fn a_text_and_bytes_stand_for_themselves() {
     let want = ValueRef::Text(text);
     stands::<K, str>(text, want);
     stands::<K, _>(&String::from(text), want);
-    stands::<K, _>(&Utf8Bytes::copy_from_str(text), want);
+    stands::<K, _>(&Utf8Bytes::try_copy_from_str(text).unwrap(), want);
     stands::<K, _>(&&text, want)
   }
   for text in ["", "a", "A", "\u{10FFFF}"] {
@@ -34,7 +34,7 @@ fn a_text_and_bytes_stand_for_themselves() {
   stands::<Blob, [u8]>(&bytes, want);
   stands::<Blob, _>(&bytes, want);
   stands::<Blob, _>(&own, want);
-  stands::<Blob, _>(&Bytes::copy_from_slice(&bytes), want);
+  stands::<Blob, _>(&Bytes::try_copy_from_slice(&bytes).unwrap(), want);
   stands::<Blob, _>(&&own, want);
   stands::<Blob, _>(&own.into_boxed_slice(), want);
   stands::<Blob<Rc<[u8]>>, _>(&Rc::<[u8]>::from(&bytes[..]), want);

@@ -143,7 +143,7 @@ macro_rules! each {
 }
 
 fn text(t: &str) -> Utf8Bytes {
-  Utf8Bytes::copy_from_str(t)
+  Utf8Bytes::try_copy_from_str(t).unwrap()
 }
 
 /// A text that takes regular expressions.
@@ -2004,6 +2004,7 @@ fn absent_filters_are_skipped_and_still_counted() {
     and: Presence<Vec<Presence<IssueFilter>>>,
     or: Presence<Vec<Presence<IssueFilter>>>,
     not: Presence<Presence<IssueFilter>>,
+    #[expect(clippy::vec_box, reason = "tests boxed absent entries inside `or`")]
     boxed_or: Presence<Vec<Box<Presence<IssueFilter>>>>,
     boxed_not: Presence<Box<Presence<IssueFilter>>>,
     project: Presence<To<Presence<ProjectFilter>>>,

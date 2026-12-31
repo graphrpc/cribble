@@ -5,10 +5,10 @@
 //! It lies in the memory of `A`. Where that has no room for a copy, `clone` ends the process, as it
 //! does for a list of std's.
 use crate::{
-  MemberMeta, Meta, Op, OutOfMemory, Quant, Rejection, Steps, Take, ValueRef, memory::Room,
-  operand::Operand, path::MAX_ROUTE, rejection::NoGuardRejection,
+  Holds, HoldsForm, Limbs, MemberMeta, Meta, Number, Op, OutOfMemory, Quant, Rejection, Steps,
+  Take, ValueRef, operand::Operand, path::MAX_ROUTE, rejection::NoGuardRejection,
 };
-pub use crate::{op::Subject, reach::Reach, request::KeyList};
+pub use crate::{memory::Room, op::Subject, reach::Reach, request::KeyList};
 use core::{
   any::Any,
   fmt,
@@ -37,6 +37,20 @@ mod weigh;
 #[cfg(test)]
 pub(crate) mod world;
 mod write;
+
+/// Whether a type that holds such numbers has this one: by its scale, its sign, its bits and its
+/// digits, and in a set of flags by the declared bits. One that does not say what it holds has each.
+pub fn is_held(number: &Number<'_>, holds: Holds) -> bool {
+  let Some(bits) = holds.bits() else {
+    return true;
+  };
+  let digits = match holds.form() {
+    HoldsForm::Decimal(decimal) => decimal.digits(),
+    HoldsForm::Flags(flags) if number.limb(0) & !flags.mask() != 0 => return false,
+    _ => None,
+  };
+  number.scale() == holds.scale() && number.is_within(holds.is_signed(), bits, digits)
+}
 
 /// One node of a tree that lies flat: each stands before the nodes inside it, and those are as
 /// many as it says.

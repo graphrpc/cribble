@@ -16,14 +16,19 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std"]
-alloc = ["cribble/alloc"]
-std = ["cribble/std"]
+alloc = ["cribble/alloc", "packvec/alloc", "vitrina/alloc"]
+std = ["cribble/std", "packvec/std", "vitrina/std"]
 
 derive = ["dep:cribble-derive"]
 
 [dependencies]
 cribble = { workspace = true }
 cribble-derive = { workspace = true, optional = true }
+packvec = { workspace = true }
+vitrina = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+cribble-testkit = { path = "../cribble-testkit" }
 
 [lints]
 workspace = true

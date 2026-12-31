@@ -26,7 +26,7 @@ mod words;
 pub use facts::{Input, InputEnum, InputField, Of, SharedOf, WORDS, inputs};
 pub use words::{
   CompositeSort, EntitySort, MAX_KEY_PARTS, MAX_PAIRS, MAX_STEPS, NullPlace, Ops, Place,
-  PolicyWord, Role, Skip, Sort, Store, is_name,
+  PolicyWord, Role, Skip, Sort, Store, is_name, snake_chars,
 };
 
 #[cfg(any(feature = "std", feature = "alloc"))]

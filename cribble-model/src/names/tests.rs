@@ -296,6 +296,35 @@ fn a_rust_name_has_one_neutral_form() {
   }
 }
 
+/// The rule once more, over a list of the letters.
+#[test]
+fn snake_chars() {
+  let slow = |rust: &str| {
+    let c: Vec<char> = rust.chars().collect();
+    let mut out = String::new();
+    for (i, x) in c.iter().enumerate() {
+      let starts = i > 0 && x.is_ascii_uppercase() && c[i - 1] != '_';
+      let word = starts && !c[i - 1].is_ascii_uppercase();
+      if word || (starts && c.get(i + 1).is_some_and(char::is_ascii_lowercase)) {
+        out.push('_')
+      }
+      out.push(x.to_ascii_lowercase())
+    }
+    out
+  };
+  let (letters, mut seed) = (['a', 'B', 'C', 'd', '_', '7', 'É', 'ß'], 7u64);
+  for _ in 0..100_000 {
+    let mut rust = String::new();
+    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+    let mut left = seed >> 24;
+    for _ in 0..left % 11 {
+      left /= 11;
+      rust.push(letters[left as usize % 8])
+    }
+    assert_eq!(snake(&rust), slow(&rust), "{rust}")
+  }
+}
+
 #[test]
 fn a_pick_says_its_variant() {
   let scalar = Pick::Scalar("Int".into());

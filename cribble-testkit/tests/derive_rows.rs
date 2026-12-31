@@ -656,7 +656,7 @@ fn a_row_over_an_allocator_is_lent_from_its_memory() {
   let text = || <Utf8Bytes<&Metered>>::lift_in(ValueRef::Text(long), &memory).unwrap();
   let mut marks = Vec::new_in(memory);
   marks.push(Mark { text: text() });
-  let codes = packvec::Vec::copy_from_slice_in(&[1, 2, 3], memory);
+  let codes = packvec::Vec::try_copy_from_slice_in(&[1, 2, 3], memory).unwrap();
   let mut seal = Vec::new_in(memory);
   seal.push(b's');
   let row = Lane {
@@ -1327,10 +1327,10 @@ fn self_in_const_args_array_lengths_fn_ptrs_and_unsized_allocator() {
 
   #[derive(cribble::Entity)]
   #[cribble(unguarded, fields, allocator = A)]
-  struct GenericPacket<A: Allocator = Global>
+  struct GenericPacket<A = Global>
   where
     fn(&Self): Copy,
-    A: Accept<fn(&A) -> &A>,
+    A: Allocator + Accept<fn(&A) -> &A>,
   {
     #[cribble(key)]
     id: i64,

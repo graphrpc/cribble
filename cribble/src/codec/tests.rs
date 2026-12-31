@@ -42,7 +42,7 @@ fn every_codec_keeps_its_law() {
     use std::string::String;
     let texts = ["", "\0", "%", "A", "a", "a\0", "a\0b", "aa", "é", "\u{10FFFF}"];
     codec::<String>(&texts.map(String::from));
-    codec::<packvec::Utf8Bytes>(&texts.map(packvec::Utf8Bytes::copy_from_str));
+    codec::<packvec::Utf8Bytes>(&texts.map(|t| packvec::Utf8Bytes::try_copy_from_str(t).unwrap()));
     codec::<Blob>(&[&b""[..], b"\0", b"\0\xFF", b"\xFF", b"\xFF\xFF"].map(packvec::Bytes::from));
   }
   assert_eq!(ValueRef::from(<&str>::lower(&"a")), ValueRef::Text("a"));

@@ -621,7 +621,7 @@ fn a_borrowed_operand_is_kept_as_what_it_stands_for() {
   ];
   let (long, own) = (texts[0], texts.map(String::from));
   // a short one: where nothing can be shared, packvec's text holds no other
-  let packed = packvec::Utf8Bytes::copy_from_str("b");
+  let packed = packvec::Utf8Bytes::try_copy_from_str("b").unwrap();
   alike(&title.borrowed().eq(long), &title.eq(long.into()));
   alike(&title.borrowed().eq(&long), &title.eq(long.into()));
   alike(&title.borrowed().eq(&own[0]), &title.eq(long.into()));
