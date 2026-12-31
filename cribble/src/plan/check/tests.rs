@@ -92,7 +92,10 @@ fn the_members_of_a_list_of_keys_are_asked_for() {
     by_id,
     [
       "Issue.project_id equality via []",
-      "Issue.no equality via []"
+      "Issue.no equality via []",
+      // each list has an order that ends in the key
+      "Issue.project_id a value in a page token via []",
+      "Issue.no a value in a page token via []"
     ]
   );
   // of an element, its collection first
@@ -101,12 +104,12 @@ fn the_members_of_a_list_of_keys_are_asked_for() {
   let tied = asked(Request::targets(Issue::TIED_FROM, &[Issue::default()]));
   assert_eq!(tied[0], "Issue.ties `any` via []");
   assert!(
-    tied[1..]
+    tied[1..5]
       .iter()
       .all(|one| one.ends_with("via [Issue.ties]")),
     "{tied:?}"
   );
-  assert_eq!(tied.len(), 5);
+  assert_eq!(tied[5..], by_id[2..]);
   // a client may not name rows by a member that is restricted
   let desk = check(&Gate::untrusted(&settings), Request::<Desk>::by_id(&1)).unwrap_err();
   let usage = Use::Test(TestUse::new(Op::In, false, false));
@@ -122,11 +125,15 @@ fn the_members_of_a_list_of_keys_are_asked_for() {
     &[
       "Issue.project_id equality via []",
       "Issue.no equality via []",
+      "Issue.project_id a sort via []",
+      "Issue.no a sort via []",
     ],
     &[
       "Issue.ties `any` via []",
       "Tie.key.project_id equality via [Issue.ties]",
       "Tie.key.no equality via [Issue.ties]",
+      "Issue.project_id a sort via []",
+      "Issue.no a sort via []",
     ],
   ];
   for (request, want) in requests.into_iter().zip(want) {
@@ -225,11 +232,9 @@ fn a_request_is_held_to_the_limits_of_its_gate() {
   let ask = |limit, n, request: Request<Word>| {
     let all = All::default();
     let fits = |n| {
-      check(
-        &Gate::untrusted(&own(limit, n)).with_policy(&all),
-        request.clone(),
-      )
-      .map(drop)
+      // its key has no longest value, which is not what this is about
+      let gate = Gate::untrusted(&own(limit, n)).with_untrusted(false);
+      check(&gate.with_policy(&all), request.clone()).map(drop)
     };
     assert_eq!(fits(n), Ok(()), "{limit}");
     let over = LimitRejection::new(limit, n - 1);
@@ -382,10 +387,8 @@ fn a_null_where_a_member_has_none_is_refused() {
 fn what_is_not_answered_yet_says_so() {
   let name = Issue::PROJECT.then(Project::NAME);
   let all = [
-    Request::list().order([Issue::NO.asc()]),
-    Request::list().take(Take::first(1).after("x")),
-    Request::list().take(Take::last(1).before("x")),
     Request::list().with(name),
+    Request::list().order([name.asc()]).with(name),
   ];
   for request in all {
     assert!(matches!(why(request), Rejection::NotYet(_)))
@@ -402,6 +405,8 @@ fn no_path_is_longer_than_its_limit() {
       let limits = Limits::untrusted().with(Limit::Steps, n);
       let (settings, all) = (Settings::new().with_limits(limits), All::default());
       let gate = Gate::untrusted(&settings).with_policy(&all);
+      // nor is this about the longest value of a key
+      let gate = gate.with_untrusted(false);
       let said = check(&gate, request.clone()).map(drop);
       (said, all.0.into_inner().len())
     };

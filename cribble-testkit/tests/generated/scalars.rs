@@ -55,6 +55,7 @@ const _: () = {
     type Kind = ::cribble::kind::Number;
     type Ops = ::cribble::ops::Ordered;
     const LENGTH: ::cribble::Length = __NAMES.length();
+    const HOLDS: ::cribble::Holds = ::cribble::Holds::unsigned(32);
     const ENUM: ::core::option::Option<&'static ::cribble::EnumMeta> = ::core::option::Option::Some(__NAMES);
     fn lower(__value: &Self) -> ::cribble::Number<'_> {
       match __value {

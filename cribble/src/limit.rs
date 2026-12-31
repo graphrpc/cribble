@@ -57,9 +57,10 @@ limits! {
   Pattern "bytes in a pattern" 256 4_096;
   /// The steps of a path.
   Steps "steps in a path" 8 8;
-  /// The references that an order, or a member beyond one, passes.
+  /// The references that an order, or a member beyond one, passes. A way to one counts once, and so
+  /// does one of a sort key that decides nothing.
   Joins "references passed by an order" 4 32;
-  /// The keys of an order.
+  /// The keys of an order, as they are said.
   SortKeys "keys in an order" 3 8;
   /// The rows of a page. Rows that are named, one by each key, are a page of their own where no size
   /// is said: [`Items`](Self::Items) bounds them.

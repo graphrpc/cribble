@@ -22,13 +22,12 @@
 #![allow(dead_code, unexpected_cfgs)]
 
 use cribble::{
-  Ask, FilterInput, Filterable, Gate, InputFor, Limit, Limits, Meta, NullOrder, Path, Rejection,
-  Request, Settings, SortKey, Sortable,
+  Ask, FilterInput, Filterable, Gate, InputFor, Limit, Limits, Path, Rejection, Request, Settings,
+  SortKey, Sortable,
   input::{
     Direction, Each, Items, Nulls, Ordered, OrderedOrNull, Presence, Textual, TextualOrNull, To,
   },
   path::{Maybe, NullState},
-  plan::Order,
   read::Reader,
 };
 use packvec::Utf8Bytes;
@@ -70,7 +69,7 @@ struct Spot {
 struct Issue {
   #[cribble(key)]
   no: i64,
-  #[cribble(client_nulls)]
+  #[cribble(client_nulls, max = 200)]
   title: Option<String>,
   name: String,
   code: Code,
@@ -403,12 +402,9 @@ fn an_order_comes_in_as_the_client_wrote_it() {
     direction,
     nulls,
   };
-  // a gate takes no order yet, so it is held against the metadata where a gate will do that
-  let order = |by: IssueOrder| {
-    let key = SortKey::<Issue>::from(by).raw();
-    let (of, mut links) = (Meta::of::<Issue>(), vec![]);
-    Order::resolve(of, [key], NullOrder::Smallest, &mut links).map(|_| ())
-  };
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let order = |by: IssueOrder| gate.check(Request::<Issue>::list().order([by])).map(drop);
   let (last, desc) = (
     Presence::Value(Nulls::Last),
     Presence::Value(Direction::Desc),

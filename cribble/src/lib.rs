@@ -122,7 +122,7 @@ pub use {
   },
   number::{BadNumber, Fit, NumberBuf},
   op::{Op, Quant},
-  page::{Paging, Take, TakeFirst, TakeLast},
+  page::{More, Page, PageToken, Paging, Take, TakeFirst, TakeLast},
   policy::{CursorUse, FieldRef, InsideUse, Policy, TestUse, Use, Verdict},
   rejection::{
     Ask, LimitRejection, NeedsRowsRejection, NoGuardRejection, NoLargestRejection, NotOneRejection,

@@ -73,6 +73,7 @@ fn plan() -> Plan {
     meta: of,
     links: vec![Reach::new(of, Issue::PROJECT.at()).unwrap()],
     factor: 10,
+    sealing: Sealing::None,
     guards: Guards {
       entries: vec![
         Entry {

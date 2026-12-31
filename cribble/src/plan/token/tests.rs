@@ -251,7 +251,14 @@ fn the_bytes_stay_as_they_are() {
     b"\x06\x10\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f",
   ];
   assert_eq!(bytes(&token), body.concat());
-  assert!(asked.form().read(&token).unwrap().values().eq(row));
+  assert!(
+    asked
+      .form()
+      .read(&token, &Limits::caps())
+      .unwrap()
+      .values()
+      .eq(row)
+  );
   // a reference goes in with the entity to which it leads
   let asked = Asked::new([first::Issue::PROJECT_NAME.asc()]);
   let under = [
@@ -264,7 +271,14 @@ fn the_bytes_stay_as_they_are() {
   let token = asked.form().write(row).unwrap();
   assert_eq!(token, "AUg6_vU5lry6BQN3ZWIGEAABAgMEBQYHCAkKCwwNDg8");
   assert_eq!(bytes(&token)[..9], *b"\x01\x48\x3a\xfe\xf5\x39\x96\xbc\xba");
-  assert!(asked.form().read(&token).unwrap().values().eq(row));
+  assert!(
+    asked
+      .form()
+      .read(&token, &Limits::caps())
+      .unwrap()
+      .values()
+      .eq(row)
+  );
 }
 
 /// Each value has one form, however it was kept.
@@ -332,7 +346,15 @@ fn equal_values_have_equal_bytes() {
       let token = asked.form().write(row).unwrap();
       let id = b"\x03\x00\x01\x07";
       assert_eq!(bytes(&token)[HEAD..], [want, id].concat(), "{v:?}");
-      assert!(asked.form().read(&token).unwrap().values().eq(row), "{v:?}")
+      assert!(
+        asked
+          .form()
+          .read(&token, &Limits::caps())
+          .unwrap()
+          .values()
+          .eq(row),
+        "{v:?}"
+      )
     }
   }
 }
@@ -405,7 +427,7 @@ fn a_token_says_a_place_and_nothing_else() {
     let token = form.write(row.iter().copied()).unwrap();
     let want: Vec<_> = row.iter().flat_map(|v| spelled(*v)).collect();
     assert_eq!(bytes(&token)[HEAD..], want, "{say:?}");
-    let place = form.read(&token).unwrap();
+    let place = form.read(&token, &Limits::caps()).unwrap();
     assert!(place.values().eq(row.iter().copied()), "{say:?}");
     let place: Vec<_> = place.values().collect();
     assert_eq!(form.write(place).unwrap(), token, "{say:?}")
@@ -456,7 +478,7 @@ fn a_damaged_token_is_refused_or_is_one_of_another_place() {
   let mut read = |form: &Form<'_>, token: &str, rng: &mut Rng| {
     for _ in 0..5 {
       let text = damaged(token, rng);
-      let why = match form.read(&text) {
+      let why = match form.read(&text, &Limits::caps()) {
         Ok(place) => {
           let row: Vec<_> = place.values().collect();
           assert_eq!(form.write(row).unwrap(), text);
@@ -501,7 +523,7 @@ fn a_damaged_token_is_refused_or_is_one_of_another_place() {
 #[test]
 fn each_fault_has_a_name() {
   use TokenFault::*;
-  let why = |asked: &Asked, text: &str| match asked.form().read(text) {
+  let why = |asked: &Asked, text: &str| match asked.form().read(text, &Limits::caps()) {
     Err(Rejection::Token(why)) => why,
     other => panic!("{other:?}"),
   };
@@ -603,7 +625,7 @@ fn another_orders_token_is_refused() {
   for (i, a) in all.iter().enumerate() {
     let token = a.form().write(row(a)).unwrap();
     for (j, b) in all.iter().enumerate() {
-      let why = b.form().read(&token).err();
+      let why = b.form().read(&token, &Limits::caps()).err();
       let want = (i != j).then_some(Rejection::Token(TokenFault::OtherOrder));
       assert_eq!(why, want, "{i} {j}")
     }
@@ -613,7 +635,7 @@ fn another_orders_token_is_refused() {
   assert!(
     other
       .form()
-      .read(&all[0].form().write(row(&other)).unwrap())
+      .read(&all[0].form().write(row(&other)).unwrap(), &Limits::caps())
       .is_ok()
   );
 }
@@ -780,7 +802,7 @@ fn a_client_may_order_by_a_text_of_738_bytes() {
   // and one that comes in is not looked at
   let long = "é".repeat(513);
   let why = LimitRejection::new(Limit::Token, 1_024);
-  let limit = asked.form_of(limit).read(&long).err();
+  let limit = asked.form_of(limit).read(&long, &Limits::caps()).err();
   assert_eq!(limit, Some(Rejection::Limit(why)));
 }
 
@@ -834,21 +856,21 @@ fn a_sealed_token_opens_for_what_it_was_made_for() {
   // 32 bytes and the sum, not all that the seal might have taken
   assert_eq!(token.len(), 54);
   let fault = Some(Rejection::Token(TokenFault::Seal));
-  let place = sealed.read(&token).unwrap();
+  let place = sealed.read(&token, &Limits::caps()).unwrap();
   assert!(place.values().eq(row));
   let plain = asked.form().write(row).unwrap();
-  assert_eq!(sealed.read(&plain).err(), fault);
-  assert!(asked.form().read(&token).is_err());
+  assert_eq!(sealed.read(&plain, &Limits::caps()).err(), fault);
+  assert!(asked.form().read(&token, &Limits::caps()).is_err());
   for bind in [&b"tenant 2"[..], b"tenant 1 ", b""] {
     let other = asked.form().with_seal(&Stamp, bind);
-    assert_eq!(other.read(&token).err(), fault, "{bind:?}")
+    assert_eq!(other.read(&token, &Limits::caps()).err(), fault, "{bind:?}")
   }
   // the order is bound too, so another's token does not even open
   let other = Asked::new([first::Issue::OPENED.asc()]);
   let other = other
     .form()
     .with_seal(&Stamp, b"tenant 1")
-    .read(&token)
+    .read(&token, &Limits::caps())
     .err();
   assert_eq!(other, fault);
   // what it may add counts
@@ -918,7 +940,10 @@ fn a_seal_is_held_to_the_room_that_it_has() {
     (Ok(0), Some(Rejection::Token(TokenFault::Cut))),
   ] {
     let seal = Says(0, said);
-    let got = asked.form().with_seal(&seal, b"").read(&token);
+    let got = asked
+      .form()
+      .with_seal(&seal, b"")
+      .read(&token, &Limits::caps());
     assert_eq!(got.err(), want, "{said:?}")
   }
 }
@@ -1002,7 +1027,7 @@ fn pages_join_into_the_sorted_list() {
       let (mut seen, mut token) = (vec![], None);
       loop {
         let seek = token.as_ref().map(|token: &Utf8BytesMut| {
-          let from = form.read(token).unwrap();
+          let from = form.read(token, &Limits::caps()).unwrap();
           match backward {
             false => case.order.after(from),
             true => case.order.before(from),

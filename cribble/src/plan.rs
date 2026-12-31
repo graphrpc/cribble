@@ -21,14 +21,15 @@ use std::{
 };
 use vitrina::View;
 
-pub use token::Form;
+pub(crate) use {paged::Sealing, token::Form};
 
 mod check;
 mod copy;
 mod guards;
 mod order;
 #[cfg(test)]
-mod orders;
+pub(crate) mod orders;
+mod paged;
 #[cfg(test)]
 mod tests;
 mod token;
@@ -248,8 +249,8 @@ impl<C> fmt::Debug for MadeFrom<C> {
   }
 }
 
-/// The guards of a query: one entry for each guarded entity whose rows its scope or its filter reads,
-/// the entity that is asked for first. What only a guard reads has none.
+/// The guards of a query: one entry for each guarded entity whose rows its scope, its filter or its
+/// order reads, the entity that is asked for first. What only a guard reads has none.
 #[derive(Clone, Debug, View)]
 pub struct Guards<A: Allocator = Global> {
   #[view(skip(get))]
@@ -321,7 +322,8 @@ impl<A: Allocator> Guards<A> {
 }
 
 /// A member of the row, or of a row that references lead to. The guard of a row on the way is not
-/// here: [`Guards::of`] has it.
+/// here: [`Guards::of`] has it. A row that its guard hides is as one that is not there, and the member
+/// is null.
 #[derive(Clone, Copy, Debug, PartialEq, View)]
 pub struct Reached {
   /// The references that lead there, one after the other, by their places in [`Plan::links`].
@@ -415,6 +417,9 @@ pub struct Seek<A: Allocator = Global> {
   /// The row beyond which it starts.
   from: Position<A>,
   /// The same as a condition: its tests are about keys of the order.
+  ///
+  /// It nests two groups for each key but the last, so whoever reads it goes along it by a loop, and
+  /// does not call itself for each group. Every group reaches to the end of the tree.
   tests: Tree<A>,
 }
 
@@ -431,6 +436,9 @@ pub struct Plan<A: Allocator = Global> {
   // how often the work of what comes later counts for each scope to many around it
   #[view(skip(get))]
   factor: u32,
+  /// How its page tokens are sealed.
+  #[view(get(by = copy, vis = pub(crate)))]
+  sealing: Sealing,
   /// The guards.
   guards: Guards<A>,
   #[view(skip(get))]
@@ -439,7 +447,8 @@ pub struct Plan<A: Allocator = Global> {
   filter: Tree<A>,
   #[view(skip(get))]
   keys: Option<KeyList<A>>,
-  #[view(skip(get))]
+  /// Its order.
+  #[view(get(vis = pub(crate), const = false))]
   order: Order<A>,
   #[view(skip(get))]
   seek: Option<Seek<A>>,

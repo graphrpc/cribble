@@ -196,6 +196,9 @@ fn enum_scalar(model: &EnumModel, parts: &EnumParts, cribble: &Path) -> TokenStr
       (Some(lowered), storable)
     }
   };
+  // the numbers of its values, and of a catch-all, are a `u32`
+  let holds =
+    by_number.then(|| quote!(const HOLDS: #cribble::Holds = #cribble::Holds::unsigned(32);));
   let ty = parts.head.ty();
   let (params, _, bounds) = parts.head.generics.split_for_impl();
   quote! {
@@ -205,6 +208,7 @@ fn enum_scalar(model: &EnumModel, parts: &EnumParts, cribble: &Path) -> TokenStr
       type Kind = #cribble::kind::#kind;
       type Ops = #ops;
       const LENGTH: #cribble::Length = __NAMES.length();
+      #holds
       const ENUM: ::core::option::Option<&'static #cribble::EnumMeta> =
         ::core::option::Option::Some(__NAMES);
 

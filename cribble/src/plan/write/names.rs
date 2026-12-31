@@ -42,7 +42,9 @@ impl<'a, A: Allocator> Names<'a, A> {
   /// the type that states it: a composite for the same use as what is in it, and a reference that the
   /// way passes for a condition on its row.
   ///
-  /// How long the way is comes first, which says nothing of a member.
+  /// How long the way is comes first, which says nothing of a member. A key may be asked for its
+  /// value in a page token without having been named, so of such a way a refusal tells no more than
+  /// leads to the step that was refused.
   pub(super) fn ask(&mut self, at: Steps, here: &Here, usage: Use) -> Result<(), Rejection> {
     self.limits.hold(Limit::Steps, at.len())?;
     let (scopes, mut at, mut here) = (self.via.len(), at, *here);
@@ -59,29 +61,42 @@ impl<'a, A: Allocator> Names<'a, A> {
 
   /// The same for a way that ends where it passes a relation.
   fn steps(&self, at: Steps, here: &Here, usage: Use) -> Result<(), Rejection> {
-    let refused = Rejection::Refused(RefusedRejection::new(here.path(at), usage));
-    let ask = |allows: bool| if allows { Ok(()) } else { Err(refused) };
+    let refused = |at| Rejection::Refused(RefusedRejection::new(here.path(at), usage));
+    let told = |n| match usage {
+      Use::Cursor(_) => at.first(n),
+      _ => at,
+    };
+    let ask = |allows: bool, n| {
+      if allows {
+        Ok(())
+      } else {
+        Err(refused(told(n)))
+      }
+    };
     if at.is_empty() {
       // an element is asked for as its collection's member, which does not lie beneath itself
       let field = here.field(at)?;
-      let (_, via) = self.via.split_last().ok_or(refused)?;
-      return ask(self.member(field.of, field.meta, field.above, via, usage));
+      let (_, via) = self.via.split_last().ok_or(refused(at))?;
+      return ask(
+        self.member(field.of, field.meta, field.above, via, usage),
+        0,
+      );
     }
     let unknown = || here.unknown(at);
     let (mut of, mut above) = (here.of, here.restricted);
-    for hop in at.iter() {
+    for (n, hop) in (1..).zip(at.iter()) {
       let has = of.ok_or_else(unknown)?;
       match hop {
-        Hop::Member(n) => {
-          let m = has.members().get(usize::from(n)).ok_or_else(unknown)?;
-          ask(self.member(has, m, above, &self.via, usage))?;
+        Hop::Member(m) => {
+          let m = has.members().get(usize::from(m)).ok_or_else(unknown)?;
+          ask(self.member(has, m, above, &self.via, usage), n)?;
           above |= has.restricts(m.policy());
           of = m.inside()
         }
-        Hop::Relation(n) => {
-          let raw = has.relations().get(usize::from(n)).ok_or_else(unknown)?;
+        Hop::Relation(link) => {
+          let raw = has.relations().get(usize::from(link)).ok_or_else(unknown)?;
           let hidden = above || raw.is_restricted();
-          ask(self.allows(has, raw.name(), hidden, &self.via, usage))?
+          ask(self.allows(has, raw.name(), hidden, &self.via, usage), n)?
         }
       }
     }
@@ -132,6 +147,23 @@ impl<'a, A: Allocator> Names<'a, A> {
     let allows = |policy: &dyn Policy| matches!(policy.check(&field, usage), Verdict::Allow);
     self.policy.is_none_or(allows)
   }
+}
+
+/// Puts each member at the end of these ways to the policy, for one use. Whether it is there, and may
+/// be asked, is all that is said here.
+pub(in crate::plan) fn ask_ways<A: Allocator>(
+  of: &'static Meta,
+  ways: impl Iterator<Item = Steps>,
+  usage: Use,
+  policy: Option<&dyn Policy>,
+  limits: &Limits,
+  alloc: A,
+) -> Result<(), Rejection> {
+  let (mut names, row) = (Names::new(policy, limits, alloc), Here::row(of));
+  for at in ways {
+    names.ask(at, &row, usage)?
+  }
+  Ok(())
 }
 
 /// Holds the members of a list of keys against the metadata, and puts each to the policy and to the

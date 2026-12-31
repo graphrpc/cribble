@@ -321,7 +321,7 @@ impl Members for Issue {
   const PARTS: Parts = Parts::new(
     "Issue",
     &[
-      Issue::ID.named("id"),
+      Issue::ID.named("id").with_max(36),
       Issue::TITLE.named("title"),
       Issue::KIND.named("kind"),
       Issue::AUTHOR.named("author"),
@@ -751,24 +751,34 @@ fn what_is_too_much_asks_for_no_memory() {
   }
 }
 
-/// The page after a row, by the row's token.
+/// A list has its page, and the page after that by its token.
 #[test]
 fn a_page_goes_on_in_an_arena() {
-  use cribble::plan::{Form, Order};
-  fn page<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, Rejection> {
-    let row = [LONG, ID].map(|v| Some(ValueRef::Text(v)));
-    let (of, by) = (Meta::of::<Issue>(), [Issue::TITLE.desc().raw()]);
-    let mut links = Vec::new_in(a);
-    let order = Order::resolve(of, by, NullOrder::Smallest, &mut links)?;
-    let form = Form::new(of, &order, &links, 1 << 10);
-    let token = form.write(row)?;
-    let seek = order.after(form.read(&token)?)?;
-    Ok((token, seek))
+  fn pages<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
+    let (row, settings) = (read(&a)?, Settings::new());
+    let gate = Gate::trusted(&settings);
+    let pages = || {
+      let list = || Request::list_in(a.clone()).order([Issue::TITLE.desc()]);
+      let first = gate.check(list().take(Take::first(1)))?;
+      let first = first.guard(&Viewer { tenant: 7 })?;
+      // the one row twice is more than a page has
+      let twice = [&row, &row];
+      let page = first.matcher()?.page(&gate, twice)?;
+      let token = page.end().ok_or(Rejection::OtherQuery)?;
+      let next = gate.check(list().take(Take::first(1).after(token.as_str())))?;
+      let next = next.guard(&Viewer { tenant: 7 })?;
+      let after = next.matcher()?.page(&gate, twice)?;
+      let says = [&page, &after].map(|page| (page.items().len(), page.before(), page.after()));
+      let token = first.matcher()?.token(&gate, &row)?;
+      Ok::<_, Rejection>((says, token.into_text(), next))
+    };
+    Ok(pages())
   }
-  let arena = Arena::new(1 << 12);
-  let said = beside(|| page(&arena));
-  assert_eq!(said, format!("{:?}", page(Global)));
-  assert!(said.starts_with("Ok(") && arena.used() > 0, "{said}");
+  let arena = Arena::new(1 << 15);
+  let said = beside(|| pages(&arena));
+  assert_eq!(said, format!("{:?}", pages(Global)));
+  let says = "Ok(Ok(([(1, No, Yes), (0, Perhaps, No)], ";
+  assert!(said.starts_with(says) && arena.used() > 0, "{said}");
 }
 
 #[cfg(case_a_number_for_a_text)]

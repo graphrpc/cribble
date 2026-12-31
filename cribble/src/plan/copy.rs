@@ -10,6 +10,7 @@ impl<A: Allocator + Clone> Plan<A> {
       meta,
       links,
       factor,
+      sealing,
       guards,
       scope,
       filter,
@@ -23,6 +24,7 @@ impl<A: Allocator + Clone> Plan<A> {
       meta,
       links: copied(links, |link| Ok(*link), alloc)?,
       factor: *factor,
+      sealing: *sealing,
       guards: Guards {
         entries: copied(&guards.entries, |entry| entry.copy_in(alloc), alloc)?,
       },

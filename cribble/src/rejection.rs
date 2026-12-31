@@ -1,7 +1,7 @@
 //! Why a question is not asked, in words that may go to whoever asked.
 use crate::{
-  BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Unstorable, Use, filter::Over,
-  reach::member,
+  BadValue, FieldPath, KindName, Limit, MemberMeta, Meta, OutOfMemory, Reason, Unstorable, Use,
+  filter::Over, reach::member,
 };
 use core::fmt;
 use vitrina::View;
@@ -201,6 +201,8 @@ pub enum Rejection {
     /// The entity.
     of: &'static Meta,
   },
+  /// The page tokens of a query are sealed by its gate, and this one seals them otherwise, or not.
+  OtherSeal,
   /// A part of another query.
   OtherQuery,
   /// A nested question about another entity than the relation leads to.
@@ -335,10 +337,17 @@ impl fmt::Display for Rejection {
         f,
         "`{field}` can be null: say `nulls_first()` or `nulls_last()` to sort by it"
       ),
-      Self::NoLargest(NoLargestRejection { field }) => write!(
-        f,
-        "`{field}` states no longest value, which a page token needs: give the member a `max`"
-      ),
+      Self::NoLargest(NoLargestRejection { field }) => {
+        let kind = member(field.of(), field.at()).and_then(MemberMeta::kind);
+        let remedy = match kind {
+          Some(KindName::Number) => "state `HOLDS` in the codec of its type",
+          _ => "give the member a `max`",
+        };
+        write!(
+          f,
+          "`{field}` states no longest value, which a page token needs: {remedy}"
+        )
+      }
       Self::TooLong(TooLongRejection { largest, limit }) => write!(
         f,
         "a page token of this order can take {largest} bytes, and {limit} are allowed: sort by a shorter member, or state a smaller `max`"
@@ -354,6 +363,9 @@ impl fmt::Display for Rejection {
         f,
         "the guard of `{}` is made from a context of another type than this query's",
         of.name()
+      ),
+      Self::OtherSeal => f.write_str(
+        "the page tokens of this query are sealed otherwise than by this gate: take the one that has checked it",
       ),
       Self::OtherQuery => f.write_str("this is a part of another query"),
       Self::NotThisEntity(NotThisEntityRejection { want, got }) => {

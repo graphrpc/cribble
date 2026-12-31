@@ -39,19 +39,18 @@ impl<A: Allocator + Clone> Plan<A> {
     }
   }
 
-  /// Gives each guarded entity its guard whose rows the scope or the filter reads. One that has an
-  /// entry keeps it, and an entry goes whose rows neither reads any more. Rows that only a guard reads
-  /// need none: it takes them as they are.
+  /// Gives each guarded entity its guard whose rows the scope, the filter or the order reads. One that
+  /// has an entry keeps it, and an entry goes whose rows none of them reads any more. Rows that only a
+  /// guard reads need none: it takes them as they are.
   pub(crate) fn fill(&mut self, by: MadeFrom<&dyn Any>) -> Result<(), Rejection> {
     let (alloc, caps) = (self.alloc(), self.limits());
     let mut read = Vec::new_in(alloc.clone());
     read.give(self.meta)?;
-    for node in self.scope.nodes.iter().chain(&self.filter.nodes) {
-      if let Node::Related(related) = node {
-        let far = self.links[usize::from(related.link)].far();
-        if !read.contains(&far) {
-          read.give(far)?
-        }
+    let passed = self.scope.passed().chain(self.filter.passed());
+    for link in passed.chain(self.order.passed()) {
+      let far = self.links[usize::from(link)].far();
+      if !read.contains(&far) {
+        read.give(far)?
       }
     }
     self.guards.entries.retain(|entry| read.contains(&entry.of));
@@ -93,16 +92,14 @@ impl<A: Allocator + Clone> Plan<A> {
     core::iter::once(self.meta).chain(far)
   }
 
-  /// Whether a node leads to rows of that entity. A link may be left of a condition that is gone.
+  /// Whether a node or a sort key leads to rows of that entity. A link may be left of a condition that
+  /// is gone.
   fn reads(&self, of: &'static Meta) -> bool {
     let guards = self.guards.entries.iter();
     let guards = guards.filter_map(|entry| entry.guard.as_ref().ok());
-    let mut trees = [&self.scope, &self.filter].into_iter().chain(guards);
-    trees.any(|tree| {
-      tree.nodes.iter().any(
-        |node| matches!(node, Node::Related(to) if self.links[usize::from(to.link)].far() == of),
-      )
-    })
+    let trees = [&self.scope, &self.filter].into_iter().chain(guards);
+    let mut passed = trees.flat_map(Tree::passed).chain(self.order.passed());
+    passed.any(|link| self.links[usize::from(link)].far() == of)
   }
 
   /// Whether no row can be in the answer.
@@ -113,6 +110,24 @@ impl<A: Allocator + Clone> Plan<A> {
       || none(&self.filter)
       || self.keys.as_ref().is_some_and(KeyList::is_empty)
       || matches!(guard, Ok(Guard::By(tree)) if none(tree))
+  }
+}
+
+impl<A: Allocator> Order<A> {
+  /// The relations that lead to its keys, by their places among the links.
+  fn passed(&self) -> impl Iterator<Item = u16> {
+    let routes = self.keys.iter().map(|key| key.member.route());
+    routes.flatten().copied()
+  }
+}
+
+impl<A: Allocator> Tree<A> {
+  /// The relations whose rows it reads, by their places among the links.
+  fn passed(&self) -> impl Iterator<Item = u16> {
+    self.nodes.iter().filter_map(|node| match node {
+      Node::Related(related) => Some(related.link),
+      _ => None,
+    })
   }
 }
 

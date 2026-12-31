@@ -1,6 +1,12 @@
-//! One page of a list: how many rows, from which end, and beyond which row.
+//! One page of a list: how many rows, from which end, and beyond which row; and the rows that came of
+//! it.
 use crate::{Gate, Limit, Limits, Rejection, rejection::PagingRejection};
 use core::fmt;
+use packvec::Utf8BytesMut;
+use std::{
+  alloc::{Allocator, Global},
+  vec::Vec,
+};
 use vitrina::View;
 
 #[cfg(test)]
@@ -210,4 +216,76 @@ impl Limits {
     }
     self.hold(Limit::PageSize, size as usize)
   }
+}
+
+/// The place of a row in an order, as a text for a client: with it a page begins after that row, or
+/// ends before it.
+///
+/// It lies in the memory of the query.
+#[derive(View)]
+#[view(view = none, skip(get), new(const, vis = pub(crate)))]
+pub struct PageToken<A: Allocator = Global> {
+  /// Its text.
+  #[view(into)]
+  text: Utf8BytesMut<A>,
+}
+
+impl<A: Allocator> PageToken<A> {
+  /// Its text: letters, digits, `-` and `_`.
+  pub fn as_str(&self) -> &str {
+    &self.text
+  }
+}
+
+impl<A: Allocator> AsRef<str> for PageToken<A> {
+  fn as_ref(&self) -> &str {
+    self.as_str()
+  }
+}
+
+impl<A: Allocator> fmt::Display for PageToken<A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+/// It does not show its text, which holds a row's values: [`as_str`](PageToken::as_str) gives it.
+impl<A: Allocator> fmt::Debug for PageToken<A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("PageToken(..)")
+  }
+}
+
+/// Whether there are more rows on one side of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
+#[view(view = copy)]
+pub enum More {
+  /// There are none.
+  No,
+  /// There are some.
+  Yes,
+  /// Nobody has looked: the page began at a token, and this is the side from which it came.
+  Perhaps,
+}
+
+/// A page of a list, in the order's own direction whichever way it was reached.
+#[derive(Debug, View)]
+#[view(new(const, vis = pub(crate)))]
+pub struct Page<T, A: Allocator = Global> {
+  /// The rows.
+  // pinned: through `Viewable`, `Page::items` as a function would ask for rows that live for ever
+  #[view(get(type = &[T], fn = Vec::as_slice), into)]
+  items: Vec<T, A>,
+  /// The token of the first row: the page before this one ends before it.
+  #[view(get(by = as_ref))]
+  start: Option<PageToken<A>>,
+  /// The token of the last row: the page after this one begins after it.
+  #[view(get(by = as_ref))]
+  end: Option<PageToken<A>>,
+  /// Whether there are rows before the first.
+  #[view(get(const))]
+  before: More,
+  /// Whether there are rows after the last.
+  #[view(get(const))]
+  after: More,
 }

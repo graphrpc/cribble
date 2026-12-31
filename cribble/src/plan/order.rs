@@ -24,7 +24,7 @@ impl<A: Allocator + Clone> Order<A> {
   /// references that the kept keys pass.
   ///
   /// The caller has held to the limits how many keys and references these are, as they were said.
-  pub fn resolve(
+  pub(crate) fn resolve(
     of: &'static Meta,
     asked: impl IntoIterator<Item = RawSortKey>,
     nulls: NullOrder,
@@ -95,12 +95,12 @@ impl<A: Allocator + Clone> Order<A> {
   }
 
   /// The page that starts behind that place.
-  pub fn after(&self, from: Position<A>) -> Result<Seek<A>, OutOfMemory> {
+  pub(crate) fn after(&self, from: Position<A>) -> Result<Seek<A>, OutOfMemory> {
     self.seek(from, false)
   }
 
   /// The page that ends before that place, read from its end.
-  pub fn before(&self, from: Position<A>) -> Result<Seek<A>, OutOfMemory> {
+  pub(crate) fn before(&self, from: Position<A>) -> Result<Seek<A>, OutOfMemory> {
     self.seek(from, true)
   }
 
@@ -184,7 +184,7 @@ impl<A: Allocator> Order<A> {
   /// turned round.
   ///
   /// It asks for no memory, and looks no further than the first key that tells the two apart.
-  pub fn compare<'a, 'b>(
+  pub(crate) fn compare<'a, 'b>(
     &self,
     a: impl IntoIterator<Item = Option<ValueRef<'a>>>,
     b: impl IntoIterator<Item = Option<ValueRef<'b>>>,

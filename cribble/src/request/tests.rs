@@ -599,6 +599,15 @@ fn a_key_among_elements_is_asked_for_as_their_collection() {
     "Issue.label_ids `any` via []",
     "Issue.label_ids equality via []",
   ];
-  assert_eq!(rules.0.into_inner(), want);
-  assert_eq!(store.0.into_inner(), want);
+  // and then the key by which the answer is sorted
+  let with = |usage| {
+    let key = ["project_id", "no"].map(|name| format!("Issue.{name} {usage} via []"));
+    want
+      .map(String::from)
+      .into_iter()
+      .chain(key)
+      .collect::<Vec<_>>()
+  };
+  assert_eq!(rules.0.into_inner(), with("a value in a page token"));
+  assert_eq!(store.0.into_inner(), with("a sort"));
 }

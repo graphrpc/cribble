@@ -957,6 +957,8 @@ fn what_a_gate_is_given_is_counted_before_the_memory() {
     Limit::PageSize,
     Request::<Issue>::list().take(Take::first(101)),
   );
+  let keys = [Issue::ID, Issue::PROJECT_ID, Issue::ID, Issue::PROJECT_ID].map(|key| key.asc());
+  gated(Limit::SortKeys, Request::list().order(keys));
   // where it names a key in a collection, that alone takes memory
   let listed = || Request::targets(Project::LISTED, [&Project { id: 1 }]);
   gated(Limit::Nodes, listed().filter(many()));
@@ -1199,78 +1201,210 @@ impl Seal for Named {
   }
 }
 
-/// An order, the token of a row, the place that a token names and what lies beyond it: all of it is
-/// in the caller's memory, and what is wrong with a token is said before that ends.
+/// An issue whose title and weight do not lie in an operand.
+#[derive(Debug)]
+struct Heavy(NumberBuf);
+
+impl Row for Heavy {
+  type Of = Issue;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 | 1 => cell::<i64>(&5),
+      2 => cell::<Text>(&LONG),
+      3 => Cell::Value(ValueRef::Number(self.0.as_number())),
+      _ => Cell::Null,
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+/// An issue that borrows its weight, as a row out of a store's buffer does.
+struct Lent<'r>(&'r NumberBuf);
+
+impl Row for Lent<'_> {
+  type Of = Issue;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      3 => Cell::Value(ValueRef::Number(self.0.as_number())),
+      _ => cell::<i64>(&5),
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+/// Neither the rows of a page nor what they borrow has to live for ever.
 #[test]
-fn a_page_token_beside_the_heap_asks_it_for_nothing() {
-  use cribble::plan::{Form, Order, Reach};
-  use packvec::BytesMut;
+fn pages_of_rows_that_borrow_are_kept_and_joined() {
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let query = gate.check(Request::<Issue>::list().order([Issue::WEIGHT.asc()]));
+  let query = query.unwrap();
+  let weights = ["2", "1"].map(|text| NumberBuf::parse(text, 9).unwrap());
+  let rows = weights.each_ref().map(Lent);
+  let of = query.matcher().unwrap();
+  let pages: Vec<Page<&Lent<'_>>> = [&rows[..1], &rows[1..], &rows]
+    .into_iter()
+    .map(|rows| of.page(&gate, rows).unwrap())
+    .collect();
+  let all: Vec<_> = pages.iter().flat_map(Page::items).collect();
+  let want = [&rows[0], &rows[1], &rows[1], &rows[0]];
+  assert_eq!(all.len(), 4);
+  assert!(
+    all
+      .iter()
+      .zip(want)
+      .all(|(row, want)| std::ptr::eq(**row, want))
+  )
+}
+
+/// A query with an order, its page, the tokens of that and the pages beside it: all of it is in the
+/// caller's memory.
+#[test]
+fn a_page_beside_the_heap_asks_it_for_nothing() {
   // it ends in zeros, and has too many bytes to lie in an operand
   let weight = NumberBuf::parse(&format!("1{:080}.000", 0), 99).unwrap();
-  let number = |n| Some(ValueRef::Number(Number::int(n)));
-  let row = [
-    number(5),
-    Some(ValueRef::Text(LONG.0)),
-    Some(ValueRef::Number(weight.as_number())),
-    number(7),
-  ];
-  let of = Meta::of::<Issue>();
-  let by = [
-    Issue::PROJECT.then(Project::ID).desc().raw(),
-    Issue::TITLE.asc().raw(),
-    Issue::WEIGHT.asc().raw(),
-  ];
-  fn form<'a, A: Allocator>(order: &'a Order<A>, links: &'a [Reach]) -> Form<'a, A> {
-    Form::new(Meta::of::<Issue>(), order, links, 1 << 10)
+  let rows = [Heavy(weight)];
+  fn page<A: Allocator + Clone + Debug>(rows: &[Heavy], a: A) -> Result<impl Debug, Rejection> {
+    let settings = Settings::new();
+    let gate = Gate::trusted(&settings).with_seal(&Named, LONG.0.as_bytes());
+    let list = || {
+      let keys = [Issue::TITLE.asc(), Issue::WEIGHT.asc()];
+      Request::<Issue, A>::list_in(a.clone()).order(keys)
+    };
+    let first = gate.check(list())?;
+    let of = first.matcher()?;
+    let page = of.page(&gate, rows)?;
+    let token = of.token(&gate, page.items()[0])?;
+    let next = gate.check(list().take(Take::first(9).after(token.as_str())))?;
+    let back = gate.check(list().take(Take::last(9).before(token.as_str())))?;
+    // nothing lies beyond the only row
+    let none = [&next, &back].map(|query| {
+      let page = query.matcher()?.page(&gate, rows)?;
+      Ok::<_, Rejection>(page.items().len())
+    });
+    let [after, before] = none;
+    Ok((page, token.into_text(), next, back, after?, before?))
   }
-  fn page<A: Allocator + Clone + Debug>(
-    by: [RawSortKey; 3],
-    row: [Option<ValueRef<'_>>; 4],
-    a: A,
-  ) -> Result<impl Debug, Rejection> {
-    let mut links = Vec::new_in(a);
-    let of = Meta::of::<Issue>();
-    let order = Order::resolve(of, by, NullOrder::Smallest, &mut links)?;
-    let sealed = form(&order, &links).with_seal(&Named, LONG.0.as_bytes());
-    let token = sealed.write(row)?;
-    let seek = order.after(sealed.read(&token)?)?;
-    let before = order.before(sealed.read(&token)?)?;
-    Ok((token, seek, before))
-  }
-  let said = format!("{:?}", page(by, row, Global));
+  let said = format!("{:?}", page(&rows, Global));
   assert!(
-    said.starts_with("Ok(") && said.contains("Position(4 values)"),
+    said.starts_with("Ok(") && said.contains("Position(3 values)") && said.ends_with("0, 0))"),
     "{said}"
   );
   let asked = whole_or_out_of_memory(|memory| {
-    let there = beside(|| page(by, row, memory));
+    let there = beside(|| page(&rows, memory));
     assert!(memory.refused() > 0 || there == said, "{there}, and {said}");
     there
   });
-  assert!(asked > 9, "{asked}");
+  assert!(asked > 20, "{asked}");
+  assert!(whole(|| page(&rows, Global)) > 20)
+}
 
-  let mut links = Vec::new();
-  let order = Order::resolve(of, by, NullOrder::Smallest, &mut links).unwrap();
-  let token = form(&order, &links).write(row).unwrap();
-  let read = |memory: &Metered, token: &str| {
-    let said = Heap::metered(memory, || form(&order, &links).read(token).map(drop));
-    format!("{said:?}")
+/// Its note is longer than its type says.
+struct Memo;
+
+impl Memo {
+  const ID: Path<Memo, i64> = Path::new(0);
+  const NAME: Path<Memo, Text> = Path::new(1);
+  const NOTE: Path<Memo, Text> = Path::new(2);
+}
+
+impl Row for Memo {
+  type Of = Self;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 => cell::<i64>(&5),
+      1 => cell::<Text>(&Text("not in the handle, and no longer")),
+      _ => cell::<Text>(&LONG),
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl Members for Memo {
+  type Guarding = Ready;
+  const PARTS: Parts = Parts::new(
+    "Memo",
+    &[
+      Memo::ID.named("id"),
+      Memo::NAME.named("name").with_max(32),
+      Memo::NOTE.named("note").with_max(32),
+    ],
+    &[],
+  );
+}
+
+impl Entity for Memo {
+  type Key = i64;
+  type KeyPaths = (Path<Memo, i64>,);
+  const KEY: Self::KeyPaths = (Memo::ID,);
+}
+
+/// What is wrong with a token is said before its values are kept, and a length that it claims asks for
+/// nothing.
+#[test]
+fn a_token_that_is_none_takes_no_memory_for_its_values() {
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let weight = NumberBuf::parse(&format!("1{:080}", 0), 99).unwrap();
+  let list = || Request::<Issue>::list().order([Issue::TITLE.asc(), Issue::WEIGHT.asc()]);
+  let query = gate.check(list()).unwrap();
+  let token = query.matcher().unwrap().token(&gate, &Heavy(weight));
+  let token = token.unwrap().to_string();
+  let ask = |request: Request<Issue>| {
+    let own = Metered::granting_all();
+    let said = Heap::metered(&own, || gate.check(request).map(drop));
+    (format!("{said:?}"), own.asked())
   };
-  // a fault in it waits for no more room than its own bytes have
-  let (own, cut) = (Metered::granting_all(), &token[..token.len() - 4]);
-  let bytes = Heap::metered(&own, || BytesMut::try_zeroed_in(cut.len() * 3 / 4, Global));
-  assert!(bytes.is_ok() && own.asked() > 0);
-  let small = Metered::granting(own.asked());
-  assert_eq!(read(&small, cut), "Err(Token(Cut))");
-  assert_eq!(small.refused(), 0);
-  let small = Metered::granting(own.asked());
-  assert_eq!(read(&small, &token), "Err(OutOfMemory)");
-  // behind the fingerprint, a null and a text that claims to have four gigabytes
-  let (none, claims) = (Metered::granting(0), format!("{}AAX_____Dw", &token[..12]));
-  assert_eq!(read(&none, &claims), "Err(Token(Cut))");
-  // one that is too long, or no token at all, is not even unpacked
-  let long = "A".repeat((1 << 10) + 1);
-  assert!(read(&none, &long).contains("which: Token, most: 1024"));
-  assert_eq!(read(&none, &long[..1021]), "Err(Token(Text))");
-  assert_eq!(none.asked(), 0);
+  let with = |token: &str| ask(list().take(Take::first(1).after(token)));
+  // what it takes to unpack a text of so many letters: one buffer, which is a block for its count and
+  // one for its bytes if they do not lie in the handle
+  let unpacked = |letters: usize| {
+    let own = Metered::granting_all();
+    let bytes = Heap::metered(&own, || {
+      packvec::BytesMut::try_zeroed_in(letters * 3 / 4, Global).map(|bytes| bytes.len())
+    });
+    assert_eq!(bytes.ok(), Some(letters * 3 / 4));
+    own.asked()
+  };
+  // no token at all is not even unpacked, and what is not a token has room for its own bytes alone
+  let (said, none) = with("!");
+  assert_eq!(said, "Err(Token(Text))");
+  let cut = &token[..token.len() - 4];
+  assert!(unpacked(cut.len()) > 0);
+  let room = none + unpacked(cut.len());
+  assert_eq!(with(cut), ("Err(Token(Cut))".into(), room));
+  // behind the fingerprint, the tag of a text and a length of four gigabytes
+  let claims = format!("{}Bf____8P", &token[..12]);
+  let room = none + unpacked(claims.len());
+  assert_eq!(with(&claims), ("Err(Token(Cut))".into(), room));
+  let (said, whole) = with(&token);
+  assert_eq!(said, "Ok(())");
+  assert!(whole > none + unpacked(token.len()), "{whole} {none}");
+  // nor is there any for a value that is longer than a client's may be, or for the one before it
+  let settings = Settings::new().with_limits(Limits::untrusted().with(Limit::OperandBytes, 32));
+  let (client, server) = (Gate::untrusted(&settings), Gate::trusted(&settings));
+  let list = Request::<Memo>::list().order([Memo::NAME.asc(), Memo::NOTE.asc()]);
+  let query = server.check(list.clone()).unwrap();
+  let token = query.matcher().unwrap().token(&server, &Memo).unwrap();
+  let with = |token: &str| {
+    let own = Metered::granting_all();
+    let list = list.clone().take(Take::first(1).after(token));
+    let said = Heap::metered(&own, || client.check(list).map(drop));
+    (said.unwrap_err().to_string(), own.asked())
+  };
+  let room = with("!").1 + unpacked(token.as_str().len());
+  let over = "more than 32 bytes in an operand";
+  assert_eq!(with(token.as_str()), (over.into(), room))
 }

@@ -1,6 +1,6 @@
 //! Where a request becomes a query.
 use crate::{
-  Checked, Entity, Limit, Limits, Policy, Profile, Rejection, Request, Settings, ValueRef,
+  Checked, Entity, Limit, Limits, Policy, Profile, Rejection, Request, Seal, Settings, ValueRef,
   plan::{MadeFrom, Plan},
   rejection::LimitRejection,
 };
@@ -96,12 +96,40 @@ pub struct Gate<'g> {
   /// What the data source answers. The rest is refused here, before anything runs.
   #[view(option, with(const), get(by = copy, vis = pub(crate)), skip(ref, ref_mut))]
   profile: Option<&'g dyn Profile>,
+  /// What seals its page tokens, and what else they belong to.
+  #[view(get(by = copy, vis = pub(crate)))]
+  seal: Option<(&'g dyn Seal, &'g [u8])>,
+  /// Whether it is for what a client sends. It is read where an order is checked, and nowhere else:
+  /// if that changes, look again at the tests that take the mark away.
+  #[view(
+    get(rename = is_untrusted, const, vis = pub(crate)),
+    with(const, vis = pub(crate), attrs(cfg(test)))
+  )]
+  untrusted: bool,
 }
 
 /// A policy that goes by the marks of the members alone.
 struct Marks;
 
 impl Policy for Marks {}
+
+impl<'g> Gate<'g> {
+  /// Its page tokens are sealed. `bind` is what else a token belongs to, such as a tenant, a viewer or
+  /// the filter of the list: it is not in the token, and one that was made for another does not open.
+  ///
+  /// Without a seal whoever gets a token can read the values in it, and write one of its own.
+  ///
+  /// A token belongs to its entity by name and revision, so two entities of one name and one order
+  /// take each other's tokens. Where that matters, give them different revisions, or put the list's
+  /// name into `bind`.
+  #[must_use]
+  pub const fn with_seal(self, seal: &'g dyn Seal, bind: &'g [u8]) -> Self {
+    Self {
+      seal: Some((seal, bind)),
+      ..self
+    }
+  }
+}
 
 impl Gate<'_> {
   /// For what a client sends: held to the limits of these settings, and to a policy that refuses what
@@ -112,6 +140,8 @@ impl Gate<'_> {
       limits: *settings.limits(),
       policy: Some(&Marks),
       profile: None,
+      seal: None,
+      untrusted: true,
     }
   }
 
@@ -124,6 +154,8 @@ impl Gate<'_> {
       limits: Limits::caps().with_factor(factor),
       policy: None,
       profile: None,
+      seal: None,
+      untrusted: false,
     }
   }
 
@@ -144,6 +176,7 @@ impl fmt::Debug for Gate<'_> {
       .field("limits", &self.limits)
       .field("policy", &self.policy.is_some())
       .field("profile", &self.profile.is_some())
+      .field("seal", &self.seal.is_some())
       .finish()
   }
 }

@@ -25,7 +25,7 @@ mod tests;
 mod whole;
 
 use names::Names;
-pub(super) use names::ask_keys;
+pub(super) use names::{ask_keys, ask_ways};
 
 /// What a condition can name: the members of a row or of an element, the element itself, or how
 /// many there are.

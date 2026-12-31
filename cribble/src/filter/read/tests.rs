@@ -505,8 +505,14 @@ fn an_order_and_a_pattern_do_not_fold() {
   let input = Only(Rare::ALIAS, input().with_ascii_ci(Presence::Null).into());
   let (why, asked) = heard(gate.read(&input), false);
   assert_eq!(why, Some(null(at(Rare::ALIAS), Ask::AsciiCi)));
+  // behind the filter comes the key of the rows, for the page tokens
   let (_, folded) = heard(Rare::ALIAS.ascii_ci().eq(a()), false);
-  assert_eq!(asked, folded)
+  let (filter, key) = folded.split_at(1);
+  assert_eq!(asked, filter);
+  assert!(
+    key.len() == 1 && key[0].contains("Rare.id: Cursor"),
+    "{key:?}"
+  )
 }
 
 #[derive(Default)]

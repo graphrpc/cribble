@@ -242,7 +242,8 @@ fn asks<E: Entity>(_: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 4]) 
       let asked = Request::<E>::from(case.filter()).into_asked().unwrap();
       Plan::check(asked, gate).map(drop)
     };
-    let gate = Gate::untrusted(&settings);
+    // some have a key without a longest value
+    let gate = Gate::untrusted(&settings).with_untrusted(false);
     // everything that it names is asked, as it is named, and nothing else
     let all = But::default();
     match check(&gate.with_policy(&all)) {
@@ -250,7 +251,11 @@ fn asks<E: Entity>(_: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 4]) 
       Err(Rejection::Limit(limit)) if limit.which() == Limit::Scopes => continue,
       Err(why) => panic!("{why:?} for {case:?}"),
     }
-    let mut got = all.asked.into_inner();
+    // the key of the entity goes into the page tokens, whatever the filter names
+    let asked = all.asked.into_inner().into_iter();
+    let (keys, mut got): (Vec<_>, Vec<_>) =
+      asked.partition(|(_, _, _, usage, _)| matches!(usage, Use::Cursor(_)));
+    assert!(!keys.is_empty());
     for list in [&mut want, &mut got] {
       list.sort_by_key(|one| format!("{one:?}"));
       list.dedup()
@@ -269,7 +274,7 @@ fn asks<E: Entity>(_: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 4]) 
       seen[0] += 1
     }
     // and so does one that is restricted, where nobody brings a policy
-    let hidden = want.iter().any(|(_, _, hidden, ..)| *hidden);
+    let hidden = want.iter().chain(&keys).any(|(_, _, hidden, ..)| *hidden);
     match check(&gate) {
       Ok(()) => assert!(!hidden, "{case:?}"),
       Err(Rejection::Refused(_)) => assert!(hidden, "{case:?}"),

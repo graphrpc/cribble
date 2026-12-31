@@ -77,6 +77,9 @@ impl<E> SortKey<E> {
   }
 
   /// Nulls first, whatever the direction. A member that is never null has none.
+  ///
+  /// It is the service's own word, and holds behind a client's gate too. What a client says of its
+  /// nulls goes through [`sorted`](Self::sorted), which is refused where the member does not allow it.
   #[must_use]
   pub const fn nulls_first(mut self) -> Self {
     self.raw.nulls = Some(NullPlace::First);
@@ -84,6 +87,8 @@ impl<E> SortKey<E> {
   }
 
   /// Nulls last, whatever the direction. A member that is never null has none.
+  ///
+  /// It is the service's own word, as [`nulls_first`](Self::nulls_first) is.
   #[must_use]
   pub const fn nulls_last(mut self) -> Self {
     self.raw.nulls = Some(NullPlace::Last);
@@ -391,6 +396,15 @@ pub(crate) struct Asked<E, A: Allocator = Global> {
   with: Vec<Wanted<E>, A>,
 }
 
+/// What a request is made of.
+pub(crate) type AskedParts<E, A> = (
+  Made<A>,
+  Option<KeyList<A>>,
+  Vec<SortKey<E>, A>,
+  Take<'static>,
+  Option<Utf8BytesMut<A>>,
+);
+
 impl<E, A: Allocator + Clone> Asked<E, A> {
   /// The memory in which it was begun. A condition that was joined to it may lie in another.
   pub(crate) fn alloc(&self) -> A {
@@ -399,20 +413,13 @@ impl<E, A: Allocator + Clone> Asked<E, A> {
 
   /// The first thing in it that this version does not answer yet.
   pub(crate) fn unanswered(&self) -> Option<&'static str> {
-    if !self.order.is_empty() {
-      Some("an order")
-    } else if self.token.is_some() {
-      Some("a page token")
-    } else if !self.with.is_empty() {
-      Some("a member beyond a reference")
-    } else {
-      None
-    }
+    let is_plain = self.with.is_empty();
+    (!is_plain).then_some("a member beyond a reference")
   }
 
-  /// The condition, the rows that are named, and the page.
-  pub(crate) fn into_parts(self) -> (Made<A>, Option<KeyList<A>>, Take<'static>) {
-    (self.filter, self.keys, self.take)
+  /// The condition, the rows that are named, the sort keys, and the page with its token.
+  pub(crate) fn into_parts(self) -> AskedParts<E, A> {
+    (self.filter, self.keys, self.order, self.take, self.token)
   }
 
   fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Asked<E, B>, OutOfMemory> {

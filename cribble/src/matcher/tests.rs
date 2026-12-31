@@ -290,7 +290,7 @@ fn a_test_on_a_key_of_an_order_is_refused() {
     let mut plan = on_a_key(trusted::<Issue>(filter).unwrap());
     plan.waive("a test").unwrap();
     let why = Matcher::<Issue>::new(&plan).map(drop);
-    let not_yet = NotYetRejection::new("a page token");
+    let not_yet = NotYetRejection::new("a condition on a sort key");
     assert_eq!(why, Err(Rejection::NotYet(not_yet)))
   }
 }

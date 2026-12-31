@@ -35,3 +35,7 @@
 - `SortKey::sorted` turns a sort key as a client says, and `Request::order` takes whatever becomes one.
 - An input is filled by the names of its fields, and so is a `Paging`: `default()` says nothing, and each field has a `with_` and a `set_`.
 - Every codec here lends its own values, in each tier. One that is written by hand says so by `Borrows`, if a client may send its values.
+- A list has an order and a place: a gate puts each sort key to the policy, and each value that a page token will carry, and reads the token. A client's order without a longest token is refused before a row is read, and so is a list whose key a client may not read.
+- `Gate::with_seal` seals the page tokens, for a tenant or whatever else they belong to.
+- A matcher sorts by `compare`, gives a `Page` of rows by `page`, forward and backward, and the `PageToken` of a row by `token`.
+- `Cost` says how many sort keys were asked for, and how many references they pass.

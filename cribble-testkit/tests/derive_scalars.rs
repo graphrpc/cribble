@@ -34,7 +34,7 @@
 
 use cribble::{
   BadValue, Blob, Borrows, EnumMeta, FilterInput, Gate, Holds, Length, Lift, LiftIn, Nanos, Number,
-  OpSet, Path, Rejection, Request, Scalar, Settings, Unstorable, ValueRef,
+  OpSet, Path, Rejection, Request, Scalar, Settings, SortKey, Unstorable, ValueRef,
   enums::{EnumValue, NO_NAME},
   input::{Flags, Presence},
   kind, ops,
@@ -143,7 +143,7 @@ fn a_closed_enum_may_be_stored_by_its_numbers() {
   assert_eq!(names(of), ["high", "low"]);
   assert_eq!(
     (Level::LENGTH, Level::HOLDS),
-    (Length::UNSTATED, Holds::UNSTATED)
+    (Length::UNSTATED, Holds::unsigned(32))
   );
   assert_eq!(
     ops_of::<Level>(),
@@ -155,11 +155,69 @@ fn a_closed_enum_may_be_stored_by_its_numbers() {
   assert_eq!(Level::read(text("HIGH")), Ok(High));
 }
 
+/// By its names, in an order.
+#[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+#[cribble(store = name, ops = ordered)]
+enum Stage {
+  Draft,
+  Sent,
+}
+
+/// A number whose type does not say what it holds.
+struct Bare;
+
+impl Scalar for Bare {
+  type Value = u8;
+  type Kind = cribble::kind::Number;
+  type Ops = ops::Ordered;
+
+  fn lower(v: &u8) -> Number<'_> {
+    Number::int((*v).into())
+  }
+}
+
+impl<A> LiftIn<A> for Bare {
+  fn lift_in(v: ValueRef<'_>, _: &A) -> Result<u8, BadValue> {
+    <u8 as Lift>::lift(v)
+  }
+}
+
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+struct Job {
+  #[cribble(key)]
+  id: i64,
+  level: Level,
+  weight: open::Number,
+  stage: Stage,
+  #[cribble(as = Bare)]
+  bare: u8,
+}
+
+/// The longest value of an enum is known from its type, so that a page token has room for it.
+#[test]
+fn a_client_sorts_by_an_enum_of_each_store() {
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let by = |key: SortKey<Job>| gate.check(Request::list().order([key])).map(drop);
+  assert_eq!(by(Job::LEVEL.asc()), Ok(()));
+  assert_eq!(by(Job::WEIGHT.desc()), Ok(()));
+  assert_eq!(by(Job::STAGE.asc()), Ok(()));
+  // a number has no `max` to be given: what it lacks is in its codec
+  let why = by(Job::BARE.asc()).unwrap_err();
+  assert!(matches!(why, Rejection::NoLargest(_)), "{why}");
+  assert_eq!(
+    why.to_string(),
+    "`Job.bare` states no longest value, which a page token needs: \
+     state `HOLDS` in the codec of its type"
+  )
+}
+
 mod open {
   use super::*;
 
   #[derive(Clone, Debug, PartialEq, cribble::Scalar)]
-  #[cribble(store = number)]
+  #[cribble(store = number, ops = ordered)]
   pub enum Number {
     #[cribble(number = 1)]
     Todo,
@@ -996,7 +1054,7 @@ struct Count(i64);
 #[cfg(case_a_search_in_an_enum)]
 #[derive(cribble::Scalar)]
 #[cribble(ops = textual)] // of an enum
-struct Stage(State);
+struct Step(State);
 
 #[cfg(case_an_order_over_none)]
 #[derive(cribble::Scalar)]

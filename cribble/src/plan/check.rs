@@ -29,12 +29,13 @@ impl<A: Allocator + Clone> Plan<A> {
     }
     // the condition may lie in another memory of the same type: the query stays in the request's
     let alloc = asked.alloc();
-    let (filter, keys, take) = asked.into_parts();
+    let (filter, keys, order, take, token) = asked.into_parts();
     // how much was said comes before any name, and before any memory. `Tree::write` begins with that
     // of the condition, so the names of the keys wait: one in a collection opens a scope
     if let Some(keys) = &keys {
       hold_keys(keys, limits)?
     }
+    let (sort_keys, joins) = paged::hold_order(&order, limits)?;
     let rows = rows(of, &keys, &take, gate)?;
     let mut links = Vec::new_in(alloc.clone());
     let (filter, mut said) = Tree::write(of, filter, &mut links, policy, limits)?;
@@ -42,24 +43,30 @@ impl<A: Allocator + Clone> Plan<A> {
       let scopes = write::ask_keys(of, keys, policy, gate.profile(), limits)? as u32;
       said = said.with_scopes(scopes.max(said.scopes()))
     }
-    let cost = filter
-      .weigh(said, of, &links, gate.profile(), limits)?
+    let cost = filter.weigh(said, of, &links, gate.profile(), limits)?;
+    let order = Order::check(of, &order, gate, &mut links)?;
+    // the policy has seen every key before anything is said of the token
+    let seek = token.map(|token| order.seek_from(&token, take.is_last(), of, &links, gate));
+    let seek = seek.transpose()?;
+    let cost = cost
       .with_key_bytes(keys.as_ref().map_or(0, |keys| keys.bytes() as u32))
+      .with_sort_keys(sort_keys)
+      .with_joins(joins)
+      .with_unindexed(cost.unindexed() + order.unindexed())
       .with_rows(rows);
     let mut plan = Self {
       meta: of,
       links,
       factor: limits.factor(),
+      sealing: Sealing::of(gate),
       guards: Guards {
         entries: Vec::new_in(alloc.clone()),
       },
       scope: Tree::always_in(alloc.clone())?,
       filter,
       keys,
-      order: Order {
-        keys: Vec::new_in(alloc.clone()),
-      },
-      seek: None,
+      order,
+      seek,
       take: take.with_size(rows),
       with: Vec::new_in(alloc),
     };

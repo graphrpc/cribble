@@ -33,9 +33,12 @@ pub enum Use {
   },
   /// A sort key that the request names.
   Order,
-  /// A key of the order: its value goes into the page tokens.
+  /// A key of the order, one that nobody asked for too: its value goes into the page tokens. It is
+  /// asked for every list, for each has an order that ends in the entity's own key.
   Cursor {
-    /// Whether the tokens are encrypted, so that no client can read it.
+    /// Whether the tokens are encrypted, so that no client can read it. How long the value is a token
+    /// still tells, unless its [`Seal`](crate::Seal) fills it up. Where that is a secret too, refuse
+    /// the member here.
     #[view(get(rename = is_hidden))]
     hidden: bool,
   },

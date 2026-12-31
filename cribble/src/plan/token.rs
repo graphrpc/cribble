@@ -21,7 +21,7 @@
 //! These bytes are a format: whoever changes one of them changes [`VERSION`].
 use super::*;
 use crate::{
-  FieldPath, KindName, Limit, Nanos, Number, NumberBuf, Seal, SealError, TokenFault,
+  FieldPath, KindName, Limit, Limits, Nanos, Number, NumberBuf, Seal, SealError, TokenFault,
   field::step,
   path::Hop,
   rejection::{LimitRejection, NoLargestRejection, TooLongRejection},
@@ -45,7 +45,7 @@ type Put<'p> = &'p mut dyn FnMut(&[u8]);
 /// A token proves that it was made for this entity and this order. Without a seal it proves nothing
 /// more: neither who made it, nor that there is such a row. What is read out of one is a value to
 /// compare with, and never one of the member's type.
-pub struct Form<'a, A: Allocator = Global> {
+pub(crate) struct Form<'a, A: Allocator = Global> {
   of: &'static Meta,
   order: &'a Order<A>,
   links: &'a [Reach],
@@ -57,7 +57,12 @@ pub struct Form<'a, A: Allocator = Global> {
 impl<'a, A: Allocator> Form<'a, A> {
   /// Tokens of at most so many letters, for this order of that entity. `links` are the relations that
   /// the order passes, as it was resolved with them.
-  pub fn new(of: &'static Meta, order: &'a Order<A>, links: &'a [Reach], limit: u32) -> Self {
+  pub(crate) fn new(
+    of: &'static Meta,
+    order: &'a Order<A>,
+    links: &'a [Reach],
+    limit: u32,
+  ) -> Self {
     let mut print = 0xcbf2_9ce4_8422_2325_u64;
     // FNV-1a
     under(of, order, links, &mut |bytes| {
@@ -78,7 +83,7 @@ impl<'a, A: Allocator> Form<'a, A> {
   /// The same, sealed. `bind` is what else a token belongs to, a tenant or a filter: it is not in the
   /// token, and one that was made for another does not open.
   #[must_use]
-  pub const fn with_seal(self, seal: &'a dyn Seal, bind: &'a [u8]) -> Self {
+  pub(crate) const fn with_seal(self, seal: &'a dyn Seal, bind: &'a [u8]) -> Self {
     Self {
       seal: Some((seal, bind)),
       ..self
@@ -87,7 +92,7 @@ impl<'a, A: Allocator> Form<'a, A> {
 
   /// How long a token can be, as the types of the keys say. It is known before a row is read, so no
   /// page has to end on a row whose token does not fit.
-  pub fn largest(&self) -> Result<u32, Rejection> {
+  pub(crate) fn largest(&self) -> Result<u32, Rejection> {
     let mut n = self.sealed(HEAD as u64);
     for key in self.order.keys() {
       let most = key.longest().ok_or_else(|| {
@@ -122,7 +127,7 @@ impl<A: Allocator + Clone> Form<'_, A> {
   /// The token of a row, by its value for each key. It lies in the memory of the order.
   ///
   /// It is measured before there is memory for it, so the values are asked for twice.
-  pub fn write<'r>(
+  pub(crate) fn write<'r>(
     &self,
     row: impl IntoIterator<Item = Option<ValueRef<'r>>, IntoIter: Clone>,
   ) -> Result<Utf8BytesMut<A>, Rejection> {
@@ -163,8 +168,9 @@ impl<A: Allocator + Clone> Form<'_, A> {
   }
 
   /// The place that a token names. Nothing in it is taken on trust: every byte is accounted for, and
-  /// a length that it claims asks for no memory.
-  pub fn read(&self, token: &str) -> Result<Position<A>, Rejection> {
+  /// a length that it claims asks for no memory. Its values are a client's: each is held to what an
+  /// operand may be before any of them is kept.
+  pub(crate) fn read(&self, token: &str, limits: &Limits) -> Result<Position<A>, Rejection> {
     if token.len() > self.limit as usize {
       let limit = LimitRejection::new(Limit::Token, self.limit);
       return Err(Rejection::Limit(limit));
@@ -177,7 +183,7 @@ impl<A: Allocator + Clone> Form<'_, A> {
       let opened = seal.open(bind.as_slice(), bytes.as_mut_slice());
       bytes.truncate(within(opened, len)?)
     }
-    let values = self.values(bytes.as_slice()).map_err(Rejection::Token)?;
+    let values = self.values(bytes.as_slice(), limits)?;
     // whatever is wrong with it was said before a value is kept
     let (keys, alloc) = (self.order.keys(), self.order.keys.allocator());
     let mut position = Vec::new_in(alloc.clone());
@@ -191,22 +197,25 @@ impl<A: Allocator + Clone> Form<'_, A> {
   }
 
   /// The part of a body that has the values, if there is one for each key and nothing behind them.
-  fn values<'t>(&self, body: &'t [u8]) -> Result<&'t [u8], TokenFault> {
-    let (version, rest) = body.split_first().ok_or(TokenFault::Cut)?;
+  fn values<'t>(&self, body: &'t [u8], limits: &Limits) -> Result<&'t [u8], Rejection> {
+    let is_cut = Rejection::Token(TokenFault::Cut);
+    let (version, rest) = body.split_first().ok_or(is_cut)?;
     if *version != VERSION {
-      return Err(TokenFault::Version);
+      return Err(Rejection::Token(TokenFault::Version));
     }
-    let (print, values) = rest.split_at_checked(HEAD - 1).ok_or(TokenFault::Cut)?;
+    let (print, values) = rest.split_at_checked(HEAD - 1).ok_or(is_cut)?;
     if *print != self.print {
-      return Err(TokenFault::OtherOrder);
+      return Err(Rejection::Token(TokenFault::OtherOrder));
     }
     let mut left = Left(values);
     for key in self.order.keys() {
-      left.value(key)?;
+      if let Some(v) = left.value(key).map_err(Rejection::Token)? {
+        limits.hold_operand(v)?
+      }
     }
     match left.0 {
       [] => Ok(values),
-      _ => Err(TokenFault::Trailing),
+      _ => Err(Rejection::Token(TokenFault::Trailing)),
     }
   }
 
@@ -265,6 +274,33 @@ impl OrderKey {
     }
   }
 
+  /// How many bytes its largest value counts for as an operand, if the member's type says so.
+  fn widest(&self) -> Option<u32> {
+    Some(match self.meta.kind()? {
+      KindName::Bool => 1,
+      KindName::Float => 8,
+      KindName::Time => 16,
+      KindName::Number => {
+        let holds = self.meta.holds();
+        // one without a sign may need a byte more for it
+        match holds.bits()? {
+          0 => 0,
+          bits => (bits + u32::from(!holds.is_signed())).div_ceil(8),
+        }
+      }
+      KindName::Text | KindName::Bytes => self.meta.length().most()?,
+    })
+  }
+
+  /// Whether a client may send back the largest value that it can have.
+  pub(super) fn hold_widest(&self, limits: &Limits) -> Result<(), Rejection> {
+    let most = self.widest().map_or(0, |n| n as usize);
+    if let Some(KindName::Number) = self.meta.kind() {
+      limits.hold(Limit::NumberBytes, most)?
+    }
+    limits.hold(Limit::OperandBytes, most)
+  }
+
   /// How many bytes its value has at most, with its tag, if the member's type says so.
   fn longest(&self) -> Option<u64> {
     let long = |n: u64| {
@@ -272,21 +308,17 @@ impl OrderKey {
       leb(n, &mut |b| len = len.saturating_add(b.len() as u64));
       len
     };
+    let widest = u64::from(self.widest()?);
     Some(match self.meta.kind()? {
-      KindName::Bool => 2,
-      KindName::Float => 9,
-      KindName::Time => 1 + long(16),
+      KindName::Bool | KindName::Float => 1 + widest,
       KindName::Number => {
-        let (holds, mut n) = (self.meta.holds(), 1);
-        leb(holds.scale().into(), &mut |b| n += b.len() as u64);
-        // one without a sign may need a byte more for it
-        let bits = match u64::from(holds.bits()?) {
-          0 => 0,
-          bits => bits + u64::from(!holds.is_signed()),
-        };
-        n + long(bits.div_ceil(8))
+        let mut n = 1;
+        leb(self.meta.holds().scale().into(), &mut |b| {
+          n += b.len() as u64
+        });
+        n + long(widest)
       }
-      KindName::Text | KindName::Bytes => 1 + long(self.meta.length().most()?.into()),
+      KindName::Time | KindName::Text | KindName::Bytes => 1 + long(widest),
     })
   }
 }

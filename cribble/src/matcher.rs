@@ -1,4 +1,5 @@
-//! Whether a row meets a checked query, told in memory.
+//! Whether a row meets a checked query, how two rows stand in its order, and a page of them, told in
+//! memory.
 //!
 //! It reads the plan as a backend does, and has no second form of it. It calls itself for each group
 //! and each collection, no deeper than the caps let: 32 and 8. A whole composite that is compared adds
@@ -8,7 +9,7 @@ use crate::{
   memory::Room,
   number::Limbs,
   op::Subject,
-  plan::{Each, Guard, Keys, Node, Part, Plan, Test, Tree},
+  plan::{Each, Guard, Keys, Node, Order, Part, Plan, Position, Test, Tree},
   reach::collection,
   rejection::{NeedsRowsRejection, NoGuardRejection, NotYetRejection},
   request::KeyList,
@@ -19,11 +20,12 @@ use std::{
   vec::Vec,
 };
 
+mod page;
 #[cfg(test)]
 mod tests;
 
-/// Tells which rows of `E` meet a query. It borrows the query, and what it adds lies in the same
-/// memory. No row asks for memory.
+/// Tells which rows of `E` meet a query, and in which order: it sorts them, and gives a page. It
+/// borrows the query, and what it adds lies in the same memory. No row asks for memory.
 ///
 /// A row is read as it lies, so it may be one that is not stored yet, or one that is no longer.
 ///
@@ -86,6 +88,11 @@ mod tests;
 /// let rows = rows.map(|(id, tenant, archived)| Issue { id, tenant, archived });
 /// // the second is archived, and the guard keeps the third from this viewer
 /// assert!(rows.iter().filter(|row| of.matches(*row)).map(|row| row.id).eq([1]));
+///
+/// let page = of.page(&gate, &rows)?;
+/// assert_eq!(page.items()[0].id, 1);
+/// // the last one, and with its token a client goes on from there
+/// assert!(page.after().is_no() && page.end().is_some());
 /// # Ok(())
 /// # }
 /// ```
@@ -95,6 +102,14 @@ pub struct Matcher<'q, E, A: Allocator = Global> {
   /// The scope, and then the filter.
   asked: Vec<Lookup<'q, A>, A>,
   keys: Option<Named<'q, A>>,
+  plan: &'q Plan<A>,
+  order: &'q Order<A>,
+  /// The place beyond which the rows lie, if a token names one.
+  from: Option<&'q Position<A>>,
+  /// Whether it is the last rows that are asked for.
+  last: bool,
+  /// How many rows a page has.
+  size: usize,
   of: PhantomData<fn() -> E>,
 }
 
@@ -116,38 +131,50 @@ impl<'q, E, A: Allocator + Clone> Matcher<'q, E, A> {
       Guard::By(tree) => Some(Lookup::new(plan, tree)?),
       Guard::None | Guard::Waived(_) => None,
     };
-    let (mut asked, mut keys) = (Vec::new_in(alloc), None);
+    let (mut asked, mut keys, mut from) = (Vec::new_in(alloc), None, None);
     for part in plan.parts()? {
       match part {
         // another entity's guard stands before rows that are not read here
         Part::Guard(_) => {}
         Part::Scope(tree) | Part::Filter(tree) => asked.give(Lookup::new(plan, tree)?)?,
         Part::Keys(named) => keys = Some(Named::new(plan, named)?),
-        Part::Seek(_) => {
-          return Err(Rejection::NotYet(NotYetRejection::new("a page token")));
+        Part::Seek(seek) => from = Some(seek.from()),
+        Part::Order(order) => {
+          let mut routes = order.keys().iter().map(|key| key.member().route());
+          if let Some(link) = routes.find_map(<[u16]>::first) {
+            let field = plan.links()[usize::from(*link)].path();
+            return Err(Rejection::NeedsRows(NeedsRowsRejection::new(field)));
+          }
         }
-        // neither says which rows are in the answer
-        Part::Order(_) | Part::With(_) => {}
+        // it does not say which rows are in the answer
+        Part::With(_) => {}
       }
     }
     Ok(Self {
       guard,
       asked,
       keys,
+      plan,
+      order: plan.order(),
+      from,
+      last: plan.take().is_last(),
+      size: plan.take().size().unwrap_or(0) as usize,
       of: PhantomData,
     })
   }
 
-  /// Whether that row is in the answer, were there no end to the page.
+  /// Whether that row is in the answer, were there no end to the page. It lies beyond the token of the
+  /// request then, if that has one.
   pub fn matches(&self, row: &impl Row<Of = E>) -> bool {
     self.tells(row)
   }
 
   pub(crate) fn tells(&self, row: &dyn Row) -> bool {
-    let row = Cell::Row(row);
-    self.guard.as_ref().is_none_or(|by| by.holds(0, row))
-      && self.keys.as_ref().is_none_or(|by| by.has(row))
-      && self.asked.iter().all(|by| by.holds(0, row))
+    let cell = Cell::Row(row);
+    self.guard.as_ref().is_none_or(|by| by.holds(0, cell))
+      && self.keys.as_ref().is_none_or(|by| by.has(cell))
+      && self.asked.iter().all(|by| by.holds(0, cell))
+      && self.is_beyond(row)
   }
 }
 
@@ -187,9 +214,11 @@ impl<'q, A: Allocator + Clone> Lookup<'q, A> {
         Node::Keys(of) => sort(&mut all, tree.keys(of).len(), |a, b| {
           tree.key(of, a).cmp(tree.key(of, b))
         })?,
-        // it is about a place in an order, and a row alone does not say its value there
+        // only a seek has one, and that is not read here: a row is held against its place
         Node::Test(of) if matches!(of.subject(), Subject::Key(_)) => {
-          return Err(Rejection::NotYet(NotYetRejection::new("a page token")));
+          return Err(Rejection::NotYet(NotYetRejection::new(
+            "a condition on a sort key",
+          )));
         }
         Node::Test(of) => match of.op() {
           Op::In => sort(&mut all, tree.operands(of).len(), |a, b| {

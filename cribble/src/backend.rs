@@ -71,9 +71,10 @@ impl fmt::Display for Reason {
 ///
 /// `via` are the collections and the relations that lead from the request's own rows to the field, the
 /// outermost first, as a [`Policy`](crate::Policy) has them: empty for a field of the rows themselves.
-/// It is asked of what a request says, its list of keys too, and neither of a guard nor of what the
-/// server's own code adds. A test that every row answers alike, such as one of an empty list, is
-/// simplified away before: the policy sees it, and this does not.
+/// It is asked of what a request says, its list of keys too, and of each key by which its answer is
+/// sorted; and neither of a guard nor of what the server's own code adds. A test that every row
+/// answers alike, such as one of an empty list, is simplified away before: the policy sees it, and
+/// this does not.
 pub trait Profile {
   /// Whether it answers this use of that member or relation.
   fn answers(&self, via: &[FieldPath], field: FieldPath, usage: Use) -> Answer;
@@ -91,7 +92,12 @@ pub trait Projection<E> {
   fn wants(&self, member: &FieldRef<'_>) -> bool;
 }
 
-/// Seals the page tokens. cribble has none of its own: the application brings the cryptography.
+/// Seals the page tokens. cribble has none of its own: the application brings the cryptography, and a
+/// gate gets it by [`with_seal`](crate::Gate::with_seal).
+///
+/// One that encrypts hides the values, and not how long they are. To hide more of that it may fill a
+/// token up, to a multiple of 32 bytes for one, and count what it adds in its
+/// [`overhead`](Self::overhead).
 pub trait Seal {
   /// Whether it encrypts, and does not only sign.
   fn hides(&self) -> bool;

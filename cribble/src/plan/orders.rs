@@ -15,7 +15,7 @@ use core::cmp::Ordering;
 use std::{boxed::Box, collections::BTreeSet, format, string::String, vec};
 
 /// How often a law is tried: more often where `TIMES` says so.
-pub(super) fn times() -> usize {
+pub(crate) fn times() -> usize {
   let times = std::option_env!("TIMES").and_then(|n| n.parse().ok());
   times.unwrap_or(40)
 }
@@ -25,10 +25,10 @@ macro_rules! described {
   ($T:ident: $guarding:ty {
     $($n:literal $C:ident $f:ident: $k:ty, $null:ident $(, $with:ident($($arg:tt)*))*;)+
   } [$($r:expr),*] $($more:ident($($of:tt)*))*) => {
-    pub(super) struct $T;
+    pub(crate) struct $T;
 
     impl $T {
-      $(pub(super) const $C: Path<$T, $k, $null> = Path::new($n);)+
+      $(pub(crate) const $C: Path<$T, $k, $null> = Path::new($n);)+
     }
 
     impl Row for $T {
@@ -54,7 +54,7 @@ macro_rules! described {
   };
 }
 
-pub(super) use described;
+pub(crate) use described;
 
 // Beside its key it has a set that names one row and is never null, one that may be null, and two of
 // a composite, of which one may be null as a whole.
@@ -85,7 +85,7 @@ members!(Slot: Anywhere {
 } [Slot::LABEL]);
 
 impl Slot {
-  pub(super) const LABEL: Link<Slot, Label, One> =
+  pub(crate) const LABEL: Link<Slot, Label, One> =
     Link::reference(0, "label", &[pair(Slot::AT, Label::ID)]);
 }
 
@@ -94,7 +94,7 @@ impl Composite for Slot {
 }
 
 /// Every setting of where nulls go.
-pub(super) const SETTINGS: [NullOrder; 5] = [
+pub(crate) const SETTINGS: [NullOrder; 5] = [
   NullOrder::Smallest,
   NullOrder::Largest,
   NullOrder::First,
@@ -103,7 +103,7 @@ pub(super) const SETTINGS: [NullOrder; 5] = [
 ];
 
 /// The order that these keys ask for, and the relations that it passes.
-pub(super) fn resolve<E: Entity>(
+pub(crate) fn resolve<E: Entity>(
   asked: impl IntoIterator<Item = SortKey<E>>,
   nulls: NullOrder,
 ) -> Result<(Order, Vec<Reach>), Rejection> {
@@ -115,7 +115,7 @@ pub(super) fn resolve<E: Entity>(
 
 /// Rows of several types, no two of one key or of a set that names one row.
 #[derive(Default)]
-pub(super) struct Rows(Vec<(&'static Meta, Box<dyn Row>)>);
+pub(crate) struct Rows(Vec<(&'static Meta, Box<dyn Row>)>);
 
 /// What stands there in words, or nothing for a null.
 fn words(of: Option<&'static Meta>, cell: Cell<'_>, out: &mut Vec<Option<String>>) {
@@ -166,7 +166,7 @@ impl Rows {
     }
   }
 
-  pub(super) fn of(&self, of: &'static Meta) -> impl Iterator<Item = &dyn Row> {
+  pub(crate) fn of(&self, of: &'static Meta) -> impl Iterator<Item = &dyn Row> {
     let all = self.0.iter().filter(move |(one, _)| *one == of);
     all.map(|(_, row)| &**row)
   }
@@ -193,7 +193,7 @@ impl Rows {
   }
 
   /// What stands at the end of a way.
-  pub(super) fn at<'a>(
+  pub(crate) fn at<'a>(
     &'a self,
     of: &'static Meta,
     row: &'a dyn Row,
@@ -223,10 +223,10 @@ impl Rows {
 }
 
 /// A way to one value with an order, and the last word on it that says where nulls go.
-type Way = (Steps, Option<NullPlace>);
+pub(crate) type Way = (Steps, Option<NullPlace>);
 
 /// Every one of up to so many steps.
-fn ways(of: &'static Meta, (before, said): Way, more: usize, out: &mut Vec<Way>) {
+pub(crate) fn ways(of: &'static Meta, (before, said): Way, more: usize, out: &mut Vec<Way>) {
   if more == 0 {
     return;
   }
@@ -247,16 +247,16 @@ fn ways(of: &'static Meta, (before, said): Way, more: usize, out: &mut Vec<Way>)
 }
 
 /// The values of a row, one for each key of an order.
-pub(super) type Values<'a> = Vec<Option<ValueRef<'a>>>;
+pub(crate) type Values<'a> = Vec<Option<ValueRef<'a>>>;
 
 /// An order that somebody might ask for: its keys, each with whether its nulls come first, and what
 /// became of them.
-pub(super) struct Case {
-  pub(super) of: &'static Meta,
-  setting: NullOrder,
-  pub(super) asked: Vec<(RawSortKey, bool)>,
-  pub(super) order: Order,
-  pub(super) links: Vec<Reach>,
+pub(crate) struct Case {
+  pub(crate) of: &'static Meta,
+  pub(crate) setting: NullOrder,
+  pub(crate) asked: Vec<(RawSortKey, bool)>,
+  pub(crate) order: Order,
+  pub(crate) links: Vec<Reach>,
 }
 
 impl fmt::Debug for Case {
@@ -271,7 +271,7 @@ impl fmt::Debug for Case {
 }
 
 impl Case {
-  fn new(of: &'static Meta, setting: NullOrder, dice: &mut Dice) -> Self {
+  pub(crate) fn new(of: &'static Meta, setting: NullOrder, dice: &mut Dice) -> Self {
     let mut all = vec![];
     ways(of, (Steps::NONE, None), 4, &mut all);
     // out of a few, so that one comes twice
@@ -308,21 +308,21 @@ impl Case {
   }
 
   /// Each row by its value for every key of the order.
-  pub(super) fn rows<'a>(&self, rows: &'a Rows) -> Vec<Values<'a>> {
+  pub(crate) fn rows<'a>(&self, rows: &'a Rows) -> Vec<Values<'a>> {
     let keys = self.order.keys().iter();
     let ways: Vec<_> = keys.map(|key| key.member().way(&self.links)).collect();
     let values = |row| ways.iter().map(|way| rows.at(self.of, row, *way)).collect();
     rows.of(self.of).map(values).collect()
   }
 
-  pub(super) fn compare(&self, a: &Values<'_>, b: &Values<'_>) -> Ordering {
+  pub(crate) fn compare(&self, a: &Values<'_>, b: &Values<'_>) -> Ordering {
     let [a, b] = [a, b].map(|row| row.iter().copied());
     self.order.compare(a, b)
   }
 }
 
 /// Orders of every entity under every setting, each over rows of its own.
-pub(super) fn cases(seed: u64, mut f: impl FnMut(&Rows, &Case, &mut Dice)) {
+pub(crate) fn cases(seed: u64, mut f: impl FnMut(&Rows, &Case, &mut Dice)) {
   let of = [
     Meta::of::<Issue>(),
     Meta::of::<Project>(),
@@ -346,7 +346,7 @@ pub(super) fn cases(seed: u64, mut f: impl FnMut(&Rows, &Case, &mut Dice)) {
 }
 
 /// That place, kept.
-pub(super) fn place(values: &[Option<ValueRef<'_>>]) -> Position {
+pub(crate) fn place(values: &[Option<ValueRef<'_>>]) -> Position {
   let keep = |v: &Option<ValueRef<'_>>| v.map(|v| Operand::keep(v, &Global).unwrap());
   Position {
     values: values.iter().map(keep).collect(),
@@ -354,7 +354,7 @@ pub(super) fn place(values: &[Option<ValueRef<'_>>]) -> Position {
 }
 
 /// A place that no row need have: any value of each key's kind, whatever its type can hold.
-pub(super) fn anywhere(order: &Order, dice: &mut Dice) -> Position {
+pub(crate) fn anywhere(order: &Order, dice: &mut Dice) -> Position {
   let any = |key: &OrderKey| {
     if key.member().is_nullable() && dice.roll(4) == 0 {
       return None;
@@ -381,7 +381,7 @@ pub(super) fn anywhere(order: &Order, dice: &mut Dice) -> Position {
 }
 
 /// What a seek says of a row's values, by a slow reader.
-pub(super) fn holds(tree: &Tree, at: usize, row: &[Option<ValueRef<'_>>]) -> bool {
+pub(crate) fn holds(tree: &Tree, at: usize, row: &[Option<ValueRef<'_>>]) -> bool {
   let node = &tree.nodes()[at];
   let (mut inside, mut next) = (vec![], at + 1);
   while next < at + 1 + node.len() as usize {
@@ -418,5 +418,67 @@ pub(super) fn holds(tree: &Tree, at: usize, row: &[Option<ValueRef<'_>>]) -> boo
       above && below
     }
     _ => panic!(),
+  }
+}
+
+/// That key, for a request.
+pub(crate) fn sort_key<E>(key: RawSortKey) -> SortKey<E> {
+  let path = Path::<E, i64>::over(key.at());
+  let by = if key.is_descending() {
+    path.desc()
+  } else {
+    path.asc()
+  };
+  match key.nulls() {
+    Some(NullPlace::First) => by.nulls_first(),
+    Some(_) => by.nulls_last(),
+    None => by,
+  }
+}
+
+/// Signs, or hides, by turning every byte, with a sum behind them. It says that it may add as much as
+/// is asked of it.
+pub(crate) struct Stamp {
+  pub(crate) hides: bool,
+  pub(crate) overhead: usize,
+}
+
+impl Stamp {
+  fn sum(bind: &[u8], body: &[u8]) -> [u8; 8] {
+    let all = bind.iter().chain(&[0xFF]).chain(body);
+    let sum = all.fold(7, |sum: u64, b| {
+      (sum ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    });
+    sum.to_be_bytes()
+  }
+
+  fn turn(&self, bytes: &mut [u8]) {
+    if self.hides {
+      bytes.iter_mut().for_each(|b| *b = !*b)
+    }
+  }
+}
+
+impl crate::Seal for Stamp {
+  fn hides(&self) -> bool {
+    self.hides
+  }
+
+  fn overhead(&self) -> usize {
+    self.overhead
+  }
+
+  fn seal(&self, bind: &[u8], token: &mut [u8], len: usize) -> Result<usize, crate::SealError> {
+    let sum = Self::sum(bind, &token[..len]);
+    self.turn(&mut token[..len]);
+    token[len..][..8].copy_from_slice(&sum);
+    Ok(len + 8)
+  }
+
+  fn open(&self, bind: &[u8], token: &mut [u8]) -> Result<usize, crate::SealError> {
+    let (body, sum) = token.split_last_chunk_mut::<8>().ok_or(crate::SealError)?;
+    self.turn(body);
+    let is = Self::sum(bind, body) == *sum;
+    is.then_some(body.len()).ok_or(crate::SealError)
   }
 }
