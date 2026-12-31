@@ -289,8 +289,13 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
   }
 
   fn find(&self, name: TableName) -> Option<u32> {
+    self.mapped(name.both())
+  }
+
+  /// The mapping of that name: the part of the database, and the name in it.
+  fn mapped(&self, name: (Option<&str>, &str)) -> Option<u32> {
     let (engine, all) = (self.set.engine, &self.set.by_name);
-    let order = |n: &u32| engine.order_tables(self.table(*n).name().both(), name.both());
+    let order = |n: &u32| engine.order_tables(self.table(*n).name().both(), name);
     Some(all[all.binary_search_by(order).ok()?])
   }
 
@@ -421,11 +426,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       if let Said::Column(name) | Said::Presence(name) = said {
         self.name(n, place, name)?
       }
-      let is_about_a_table = matches!(
-        word,
-        Word::Enforced | Word::Unchecked | Word::ValuesChecked | Word::Unindexed
-      );
-      if table.is_view() && is_about_a_table {
+      if table.is_view() && word.is_about_a_table() {
         self.tell(n, Fault::OfView(OfViewFault::new(place, word)))?
       }
       let is_lacks = |way: Steps| way == at && word.is_lacks();

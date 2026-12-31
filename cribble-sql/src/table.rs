@@ -143,7 +143,9 @@ impl<E: Entity> Table<E> {
   }
 
   /// The view of that name. It is read as a table is. It has the same defaults, but nothing is
-  /// wanted of it beyond its columns: no key, no check and no index.
+  /// wanted of it beyond its columns: no key, no check and no index. Nor does it want anything of
+  /// another table: if the elements of its collections are the rows of an entity, no `unique` is
+  /// wanted there that keeps two of them from one place.
   pub fn view(name: Name<E>) -> Self {
     Self::view_in(name, Global)
   }
@@ -279,7 +281,8 @@ impl<E: Entity, A: Allocator + Clone> Table<E, A> {
     self.say(link.steps(), Said::Enforced)
   }
 
-  /// No index is wanted for this relation. By default one is.
+  /// No index is wanted for this relation. By default one is, unless the rows that are looked up lie
+  /// in a view: there this word is an error.
   #[must_use]
   pub fn unindexed<T: Entity, M>(self, link: Link<E, T, M>) -> Self {
     self.say(link.steps(), Said::Unindexed)

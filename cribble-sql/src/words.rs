@@ -53,6 +53,16 @@ pub enum Word {
   WithU64s,
 }
 
+impl Word {
+  /// Whether it is about what only a table has.
+  pub(crate) const fn is_about_a_table(self) -> bool {
+    matches!(
+      self,
+      Self::Unchecked | Self::ValuesChecked | Self::Enforced | Self::Unindexed
+    )
+  }
+}
+
 /// A word with what it says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Said {

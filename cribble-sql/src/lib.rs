@@ -67,7 +67,7 @@ pub use {
   form::{Encoded, LengthMisfit, LongMisfit, Misfit, Unfit},
   index::Index,
   name::{Name, TableName},
-  schema::{BadLine, BadSchema, NeedsError, Schema},
+  schema::{BadLine, BadSchema, CheckError, Checks, NeedsError, Schema},
   table::{Part, Table},
   tables::{Builder, Tables},
   words::Word,

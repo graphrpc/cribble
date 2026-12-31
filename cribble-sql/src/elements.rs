@@ -119,7 +119,8 @@ impl<C, A: Allocator + Clone> Elements<C, A> {
   /// Its name. It lies in the same part of the database as the table of the row that has the
   /// collection, and may be the table of an entity, whose rows the elements are then. A `unique` that
   /// keeps two of them from one place is wanted there, unless the key or a `unique` of that entity
-  /// does it.
+  /// does it. It may be a view of an entity as well. Nothing but columns is wanted there, so a word
+  /// about a check, the index by value or a `FOREIGN KEY` is an error.
   #[must_use]
   pub fn table(mut self, name: &'static str) -> Self {
     self.raw.table = Some(name);
@@ -202,7 +203,9 @@ impl<C, A: Allocator + Clone> Elements<C, A> {
   }
 
   /// An index of this table is wanted. The key of the row that has the collection comes behind it by
-  /// itself.
+  /// itself. Of a view it is a promise, as with [`Table::index`].
+  ///
+  /// [`Table::index`]: crate::Table::index
   #[must_use]
   pub fn index(mut self, index: Index<C>) -> Self {
     self.raw.lost |= self.raw.indexes.give(*index.raw()).is_err();

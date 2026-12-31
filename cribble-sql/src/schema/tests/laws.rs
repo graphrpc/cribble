@@ -570,6 +570,120 @@ struct Mark {
   y: i64,
 }
 
+/// Its books and codes lie in a table of their own, or are the rows of `Volume`.
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+struct Shelf {
+  #[cribble(key)]
+  id: i64,
+  books: Vec<Book>,
+  codes: Vec<i64>,
+}
+
+#[derive(Clone, cribble::Composite)]
+struct Book {
+  #[cribble(ref(next = Shelf))]
+  next_id: i64,
+  lent: bool,
+  colour: Colour,
+}
+
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+struct Volume {
+  #[cribble(key)]
+  id: i64,
+  shelf: Option<i64>,
+  place: Option<i64>,
+  next_id: i64,
+  lent: bool,
+  colour: Colour,
+  code: i64,
+}
+
+/// What a mapping asks of the table of a collection's elements stands in the schema, or is refused,
+/// whatever that table is. An index of a view is a promise, of which nothing stands there.
+#[test]
+fn no_word_is_dropped() {
+  let of = |word: &str, name: &'static str, volumes: Table<Volume>| {
+    let mut shelves = Table::new(Name::<Shelf>::new("shelf"));
+    let mut books = Elements::new().parent(["shelf"]).position("place");
+    let codes = Elements::new().parent(["shelf"]).position("place");
+    let mut codes = codes.column(Shelf::CODES.item(), "code");
+    let has_codes = word.ends_with("indexed");
+    match word {
+      "enforced" => shelves = shelves.enforced(Shelf::BOOKS.each(Book::NEXT)),
+      "values_checked" => books = books.values_checked(Book::COLOUR),
+      "unchecked" => books = books.unchecked(Book::LENT),
+      "index" => books = books.index(Index::on(Book::COLOUR)),
+      "unindexed" => codes = codes.unindexed(),
+      "unindexed next" => shelves = shelves.unindexed(Shelf::BOOKS.each(Book::NEXT)),
+      _ => {}
+    }
+    let shelves = if has_codes {
+      let shelves = shelves.lacks(Shelf::BOOKS);
+      shelves.elements(Shelf::CODES, codes.table(name))
+    } else {
+      let shelves = shelves.lacks(Shelf::CODES);
+      shelves.elements(Shelf::BOOKS, books.table(name))
+    };
+    let set = empty().with(shelves).with(volumes);
+    text(set, NullOrder::Smallest)
+  };
+  let volume = Name::<Volume>::new("volume");
+  let places: [(_, fn(_) -> _); 3] = [
+    ("book", Table::new),
+    ("volume", Table::new),
+    ("volume", Table::view),
+  ];
+  let in_a_view = |place: &str, word: &str| {
+    format!(
+      "shelf: Shelf.{place}: `{word}` is about a table, and this lies in a view: say it of the \
+       table beneath"
+    )
+  };
+  let of_view = [
+    in_a_view("books.colour", "values_checked"),
+    in_a_view("books.lent", "unchecked"),
+    in_a_view("codes", "unindexed"),
+    in_a_view("books.next", "unindexed"),
+  ];
+  let foreign = "shelf: Shelf.books.next: a FOREIGN KEY is a reference that this table or one of its \
+                 collections holds, to the key or a `unique` of a table in the same part of the \
+                 database, with each column once, and neither end is a view: if another table holds \
+                 it, say it there";
+  // two tables have to say the same of a column's checks
+  let expected = [
+    ("enforced", ["kept", "kept", foreign]),
+    ("values_checked", ["kept", "refused", &of_view[0]]),
+    ("unchecked", ["kept", "refused", &of_view[1]]),
+    ("unindexed", ["kept", "kept", &of_view[2]]),
+    ("unindexed next", ["kept", "kept", &of_view[3]]),
+    ("index", ["kept", "kept", "promised"]),
+  ];
+  for (word, expected) in expected {
+    let without = if word == "unindexed" { "indexed" } else { "" };
+    let found = places.map(|(name, volumes)| {
+      let (with, without) = (
+        of(word, name, volumes(volume)),
+        of(without, name, volumes(volume)),
+      );
+      assert!(without.starts_with(line::VERSION), "{without}");
+      if with == without {
+        return "promised".into();
+      }
+      if with.starts_with(line::VERSION) {
+        return "kept".into();
+      }
+      with
+    });
+    for (found, expected) in found.iter().zip(expected) {
+      let is_refused = expected == "refused" && found.contains("the two do not say the same");
+      assert!(found == expected || is_refused, "{word}: {found}")
+    }
+  }
+}
+
 /// Names of columns.
 type Columns = Vec<&'static str>;
 

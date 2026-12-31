@@ -1,13 +1,15 @@
 //! The check that bears a column's word. A cell does not say its unit, nor its sign, nor an
-//! integer's scale; the name of a constraint can.
+//! integer's scale; the name of a constraint can. A second check, where one is asked for, says which
+//! values the column's type has.
 //!
 //! The names and the conditions stand in databases, so neither ever changes.
 use crate::{
   Storage,
-  text::{Quoted, is_letter, is_plain},
+  schema::line::{Column, Value},
+  text::{Literal, Quoted, is_letter, is_plain},
 };
 use core::fmt::{self, Write as _};
-use cribble::{Holds, Number, NumberBuf, stored};
+use cribble::{Holds, HoldsForm, Number, NumberBuf, stored};
 use packvec::{BytesMut, Utf8BytesMut};
 use std::alloc::Allocator;
 
@@ -18,20 +20,32 @@ mod tests;
 /// is unique among all tables of a schema, so there it would need the table's as well.
 const LONGEST: usize = 63;
 
-/// The name of a column's check: `cribble <column> <word>`, 63 bytes at most.
+/// The name of a column's check: `cribble <column> <word>`, 63 bytes at most. That of the check of its
+/// values is `cribble-values <column>`.
 ///
 /// A column that is no plain identifier, or has no room there, stands as its first letters, `_` for
 /// each that is no letter, digit or `_` of ASCII, then `~` and eight hex digits of its hash.
 #[derive(Clone, Copy, Debug)]
 pub struct CheckName<'a> {
   column: &'a str,
-  storage: Storage,
+  storage: Option<Storage>,
 }
 
 impl<'a> CheckName<'a> {
   /// Of that column, in that form.
   pub const fn new(column: &'a str, storage: Storage) -> Self {
-    Self { column, storage }
+    Self {
+      column,
+      storage: Some(storage),
+    }
+  }
+
+  /// Of the values of that column.
+  pub const fn of_values(column: &'a str) -> Self {
+    Self {
+      column,
+      storage: None,
+    }
   }
 }
 
@@ -63,14 +77,22 @@ pub(crate) fn hash(name: &str) -> u32 {
   }) as u32
 }
 
+/// The most letters of a plain column for which every such name shows all of them: the longest word
+/// has 25.
+pub(crate) const SHOWN: usize = 30;
+
 impl fmt::Display for CheckName<'_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let Self { column, storage } = self;
+    let word = fmt::from_fn(|f| storage.map_or(Ok(()), |storage| write!(f, " {storage}")));
+    let begins = match storage {
+      Some(_) => "cribble ",
+      None => "cribble-values ",
+    };
     let mut around = Bytes(0);
-    write!(around, "cribble  {storage}")?;
-    // the longest word has 25 letters, so 30 are left
+    write!(around, "{begins}{word}")?;
     let room = LONGEST.saturating_sub(around.0);
-    f.write_str("cribble ")?;
+    f.write_str(begins)?;
     if is_plain(column) && column.len() <= room {
       f.write_str(column)?
     } else {
@@ -79,7 +101,7 @@ impl fmt::Display for CheckName<'_> {
       }
       write!(f, "~{:08x}", hash(column))?
     }
-    write!(f, " {storage}")
+    write!(f, "{word}")
   }
 }
 
@@ -117,21 +139,11 @@ pub fn condition<A: Allocator + Clone>(
     },
     Storage::Ordered(of) => {
       write!(out, "{bytes} = {len}")?;
-      // the bits of the first byte, where they are not all of it
-      let (low, high) = match (of.bits() % 8, of.signed()) {
-        (0, _) => return Ok(()),
-        (n, false) => (0, (1u8 << n) - 1),
-        (n, true) => ((0xff << (n - 1)) ^ 0x80, ((1u8 << (n - 1)) - 1) ^ 0x80),
-      };
-      let end = |out: &mut dyn fmt::Write, first: u8, rest: &str| {
-        write!(out, "x'{first:02X}")?;
-        (1..len).try_for_each(|_| out.write_str(rest))?;
-        out.write_char('\'')
-      };
-      write!(out, " AND {c} BETWEEN ")?;
-      end(out, low, "00")?;
-      out.write_str(" AND ")?;
-      end(out, high, "FF")
+      let own = Integer::new(of.bits(), of.signed());
+      match of.bits() % 8 {
+        0 => Ok(()),
+        _ => write!(out, " AND {c} BETWEEN {}", own.within(own)),
+      }
     }
     Storage::Decimal(of) => {
       write!(out, "{bytes} = {len}")?;
@@ -140,9 +152,7 @@ pub fn condition<A: Allocator + Clone>(
         return write!(out, " AND substr({c}, 1, 2) = x'{scale:04X}'");
       };
       write!(out, " AND {c} BETWEEN ")?;
-      cell(true, digits, form, alloc.clone(), out)?;
-      out.write_str(" AND ")?;
-      cell(false, digits, form, alloc, out)
+      decimals(digits, form, alloc, out)
     }
     Storage::Coefficient(_) => write!(out, "typeof({c}) IN ('integer', 'null')"),
     // what follows the second test stops at a NUL. The last two are the most digits that a scale can
@@ -160,6 +170,143 @@ pub fn condition<A: Allocator + Clone>(
       write!(out, "typeof({c}) IN ('integer', 'null')")
     }
   }
+}
+
+/// Writes what holds in each row of a column that has no other values than its type. A null passes.
+/// `name` is the column's own, and `values` are those of its enum. It writes nothing where a check of
+/// the values says no more than the form does.
+pub(crate) fn values_condition<'t, A: Allocator + Clone>(
+  name: &str,
+  column: &Column<'t>,
+  values: impl Iterator<Item = Value<'t>>,
+  alloc: A,
+  out: &mut dyn fmt::Write,
+) -> fmt::Result {
+  let c = Quoted(name);
+  let form = column.storage();
+  let class = match form {
+    Storage::I64 | Storage::Coefficient(_) => "integer",
+    Storage::Text => "text",
+    _ => "blob",
+  };
+  write!(out, "typeof({c}) IN ('{class}', 'null') AND ")?;
+  if column.values().is_some() {
+    // else a value could stand there in letters, or with blanks, that no reader knows
+    let by_bytes = if form == Storage::Text {
+      " COLLATE BINARY"
+    } else {
+      ""
+    };
+    write!(out, "{c}{by_bytes} IN (")?;
+    for (n, value) in values.enumerate() {
+      out.write_str(if n > 0 { ", " } else { "" })?;
+      match value.number() {
+        Some(number) => write!(out, "{number}")?,
+        None => write!(out, "{}", Literal(value.name().bare()))?,
+      }
+    }
+    return out.write_char(')');
+  }
+  if let Some(most) = column.length().most() {
+    let sign = if column.length().is_exact() {
+      "="
+    } else {
+      "<="
+    };
+    return match form {
+      Storage::Text => write!(out, "length(CAST({c} AS BLOB)) {sign} {most}"),
+      _ => write!(out, "length({c}) {sign} {most}"),
+    };
+  }
+  let Some(holds) = column.holds() else {
+    return Err(fmt::Error);
+  };
+  match (holds.form(), form) {
+    (HoldsForm::Flags(of), _) => write!(out, "({c} & ~{}) = 0", of.mask()),
+    (HoldsForm::Integer(of), Storage::Ordered(form)) => {
+      let form = Integer::new(form.bits(), form.signed());
+      let ends = Integer::new(of.bits(), of.signed()).within(form);
+      write!(out, "{c} BETWEEN {ends}")
+    }
+    (HoldsForm::Integer(of), _) => {
+      let of = Integer::new(of.bits(), of.signed());
+      let most = i64::MAX >> 63u32.saturating_sub(of.beneath);
+      let least = if of.is_signed { -most - 1 } else { 0 };
+      write!(out, "{c} BETWEEN {least} AND {most}")
+    }
+    (HoldsForm::Decimal(of), Storage::Coefficient(_)) => {
+      let most = 10i64.pow(of.digits().unwrap_or(0).min(18)) - 1;
+      write!(out, "{c} BETWEEN -{most} AND {most}")
+    }
+    (HoldsForm::Decimal(of), _) => {
+      let form = form.holds().unwrap_or(Holds::UNSTATED);
+      write!(out, "{c} BETWEEN ")?;
+      decimals(of.digits().unwrap_or(0), form, alloc, out)
+    }
+    _ => Err(fmt::Error),
+  }
+}
+
+/// The integers of so many bits.
+#[derive(Clone, Copy)]
+struct Integer {
+  /// Without the sign's.
+  beneath: u32,
+  is_signed: bool,
+}
+
+impl Integer {
+  /// One of no bits has none for a sign: it holds zero alone.
+  fn new(bits: u32, signed: bool) -> Self {
+    let is_signed = signed && bits > 0;
+    Self {
+      beneath: bits - u32::from(is_signed),
+      is_signed,
+    }
+  }
+
+  /// The cells of the smallest and of the largest one, in a column of such integers: as many whole
+  /// bytes as that needs, the highest first, and with a sign the highest bit turned round.
+  fn within(self, form: Self) -> impl fmt::Display {
+    let len = (form.beneath + u32::from(form.is_signed)).div_ceil(8);
+    let cell = move |f: &mut fmt::Formatter<'_>, is_largest: bool| {
+      f.write_str("x'")?;
+      for byte in (0..len).rev() {
+        // how many of its low bits are beneath the sign
+        let beneath = self.beneath.saturating_sub(byte * 8).min(8);
+        let ones = ((1u16 << beneath) - 1) as u8;
+        let own = match is_largest {
+          true => ones,
+          false if self.is_signed => !ones,
+          false => 0,
+        };
+        let turned = if form.is_signed && byte + 1 == len {
+          0x80
+        } else {
+          0
+        };
+        write!(f, "{:02X}", own ^ turned)?
+      }
+      f.write_char('\'')
+    };
+    fmt::from_fn(move |f| {
+      cell(f, false)?;
+      f.write_str(" AND ")?;
+      cell(f, true)
+    })
+  }
+}
+
+/// The cells of the smallest and of the largest coefficient of so many digits.
+fn decimals<A: Allocator + Clone>(
+  digits: u32,
+  form: Holds,
+  alloc: A,
+  out: &mut dyn fmt::Write,
+) -> fmt::Result {
+  cell(true, digits, form, alloc.clone(), out)?;
+  out.write_str(" AND ")?;
+  cell(false, digits, form, alloc, out)
 }
 
 /// The cell of the smallest coefficient of so many digits, or of the largest.

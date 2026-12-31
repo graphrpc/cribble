@@ -31,6 +31,30 @@ impl fmt::Display for Quoted<'_> {
   }
 }
 
+/// A text in SQL's single quotes: each of those in it stands twice.
+pub(crate) struct Literal<T>(pub(crate) T);
+
+impl<T: fmt::Display> fmt::Display for Literal<T> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_char('\'')?;
+    write!(Doubled(f), "{}", self.0)?;
+    f.write_char('\'')
+  }
+}
+
+/// Where a single quote is written, two are.
+pub(crate) struct Doubled<'a>(pub(crate) &'a mut dyn fmt::Write);
+
+impl fmt::Write for Doubled<'_> {
+  fn write_str(&mut self, s: &str) -> fmt::Result {
+    for (i, part) in s.split('\'').enumerate() {
+      self.0.write_str(if i > 0 { "''" } else { "" })?;
+      self.0.write_str(part)?
+    }
+    Ok(())
+  }
+}
+
 /// A text that grows in the memory of `A`. Where that had no room for a part of it, it holds that
 /// word in its place, and nothing can be read from it: a statement that was cut could be a wider
 /// one.

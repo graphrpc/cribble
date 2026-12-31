@@ -183,7 +183,7 @@ pub enum Fault {
     /// How many there have to be.
     parts: u32,
   },
-  /// A word for a table is said of a view.
+  /// A word for a table is said of what lies in a view.
   OfView {
     /// Where it stands.
     place: Place,
@@ -345,7 +345,7 @@ impl fmt::Display for Fault {
       ),
       Self::OfView(OfViewFault { place, word }) => write!(
         f,
-        "{place}: `{word}` is about a table, and this is a view: say it of the table beneath"
+        "{place}: `{word}` is about a table, and this lies in a view: say it of the table beneath"
       ),
       Self::Twice(TwiceFault { place, word }) => {
         write!(f, "{place}: `{word}` is said twice")?;
@@ -363,8 +363,8 @@ impl fmt::Display for Fault {
       Self::Unenforceable(place) => write!(
         f,
         "{place}: a FOREIGN KEY is a reference that this table or one of its collections holds, to \
-         the key or a `unique` of a table in the same part of the database, with each column once: \
-         if another table holds it, say it there"
+         the key or a `unique` of a table in the same part of the database, with each column once, \
+         and neither end is a view: if another table holds it, say it there"
       ),
       Self::LongIndex(place) => write!(
         f,

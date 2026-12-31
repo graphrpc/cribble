@@ -7,7 +7,11 @@ use crate::{
   tables::step,
   text::{Quoted, is_plain},
 };
-use core::{cmp::Ordering, fmt, iter};
+use core::{
+  cmp::Ordering,
+  fmt::{self, Write as _},
+  iter,
+};
 use cribble::{Holds, HoldsForm, Length, MemberMeta, Meta, NullPlace, Steps};
 use cribble_model::is_name;
 use vitrina::View;
@@ -31,6 +35,26 @@ impl<'t> Spelled<'t> {
       is_first = *c == '"' && !is_first;
       *c != '"' || is_first
     })
+  }
+}
+
+impl<'t> Spelled<'t> {
+  /// The name itself, as text.
+  pub(crate) fn bare(self) -> impl fmt::Display + use<'t> {
+    fmt::from_fn(move |f| self.chars().try_for_each(|c| f.write_char(c)))
+  }
+
+  /// The name in quotes, as SQL has it.
+  pub(crate) fn quoted(self) -> impl fmt::Display + use<'t> {
+    let mark = if self.0.starts_with('"') { "" } else { "\"" };
+    fmt::from_fn(move |f| write!(f, "{mark}{}{mark}", self.0))
+  }
+}
+
+/// As the schema has it.
+impl fmt::Display for Spelled<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.0)
   }
 }
 
@@ -276,6 +300,9 @@ pub(crate) struct Reference<'t> {
   to: (Option<Spelled<'t>>, Spelled<'t>),
   /// The columns that it names there.
   its: Names<'t>,
+  /// Whether the database has to hold rows to it.
+  #[view(get(rename = is_enforced))]
+  enforced: bool,
 }
 
 /// `table`, `view`.
@@ -311,6 +338,30 @@ pub(crate) struct Lines<'t>(&'t str);
 impl<'t> Lines<'t> {
   pub(crate) fn iter(self) -> impl Iterator<Item = Line<'t>> + Clone + use<'t> {
     self.0.lines().filter_map(|line| Line::read(line).ok())
+  }
+
+  /// The columns, each with the values that are listed beneath it.
+  pub(crate) fn columns(
+    self,
+  ) -> impl Iterator<
+    Item = (
+      Column<'t>,
+      impl Iterator<Item = Value<'t>> + Clone + use<'t>,
+    ),
+  > + use<'t> {
+    let mut lines = self.iter();
+    iter::from_fn(move || {
+      let is_column = |line| match line {
+        Line::Column(column) => Some(column),
+        _ => None,
+      };
+      let column = lines.find_map(is_column)?;
+      let values = lines.clone().map_while(|line| match line {
+        Line::Value(value) => Some(value),
+        _ => None,
+      });
+      Some((column, values))
+    })
   }
 }
 
@@ -618,8 +669,12 @@ impl<'t> Rest<'t> {
     let to = self.place()?;
     self.want(" ")?;
     let its = self.names()?;
-    self.eat(" enforced");
-    Ok(Reference { names, to, its })
+    Ok(Reference {
+      names,
+      to,
+      its,
+      enforced: self.eat(" enforced"),
+    })
   }
 }
 

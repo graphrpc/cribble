@@ -5,10 +5,11 @@ use crate::{
   Fault, Lies, Word,
   elements::RawElements,
   fault::{
-    LackedFault, NoTableFault, SharedFault, UnknownFault, UnlikeFault, UnsaidFault, WhichTableFault,
+    LackedFault, NoTableFault, OfViewFault, SharedFault, UnknownFault, UnlikeFault, UnsaidFault,
+    WhichTableFault,
   },
   index::RawIndex,
-  tables::{Column, ListTable, Span},
+  tables::{Column, Label, ListTable, Span},
   words::{Said, order, whole},
 };
 use cribble::{
@@ -162,19 +163,17 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       let Ok(reach) = Reach::new(table.of(), at) else {
         continue;
       };
-      let is_enforced = table.words().find(at, Word::Enforced).is_some();
+      let says = |word| table.words().find(at, word).is_some();
+      let (is_enforced, is_unindexed) = (says(Word::Enforced), says(Word::Unindexed));
       let Some(to) = self.end(n, at, reach.far())? else {
         continue;
       };
       let end = &mut self.set.ends[i];
       end.to = to;
       end.enforced = is_enforced;
-      end.unindexed = table.words().find(at, Word::Unindexed).is_some();
-      let (holds, named) = if reach.raw().is_back() {
-        (to, n)
-      } else {
-        (n, to)
-      };
+      end.unindexed = is_unindexed;
+      let is_back = reach.raw().is_back();
+      let (holds, named) = if is_back { (to, n) } else { (n, to) };
       let holds = Side {
         table: holds,
         list: reach.list(),
@@ -184,9 +183,20 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
         list: None,
       };
       self.compared(n, at, &reach, holds, named)?;
-      if is_enforced && !table.is_view() && !self.can_be_enforced(&reach, holds, named)? {
-        let place = self.place(n, at);
+      // of a view these words are told already
+      if table.is_view() {
+        continue;
+      }
+      let place = self.place(n, at);
+      if is_enforced && !self.can_be_enforced(&reach, holds, named)? {
         self.tell(n, Fault::Unenforceable(place))?
+      }
+      if is_unindexed {
+        let is_by_key = self.names_a_key(&reach, holds, named)? == Some(0);
+        let looked_up = if is_back || is_by_key { holds } else { named };
+        if self.is_in_a_view(looked_up)? {
+          self.tell(n, Fault::OfView(OfViewFault::new(place, Word::Unindexed)))?
+        }
       }
     }
     Ok(())
@@ -282,38 +292,61 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     Ok(all)
   }
 
-  /// Whether a database can hold a reference to what it says: it names the key of a table beside its
-  /// own, or members that are unique there, and all of them, each once and by another of its own.
+  /// Whether a database can hold a reference to what it says: it lies in a table, and names the key
+  /// or a `unique` of a table beside its own.
   fn can_be_enforced(&self, reach: &Reach, holds: Side, named: Side) -> Done<bool> {
     let to = self.table(named.table);
-    let part = match holds.list {
-      Some(list) => {
-        let mapped = &self.set.tables[holds.table as usize];
-        self.set.list(mapped, list).and_then(|list| list.part)
-      }
-      None => self.table(holds.table).name().part(),
-    };
+    let mapped = &self.set.tables[holds.table as usize];
+    let list = holds.list.and_then(|list| self.set.list(mapped, list));
+    let part = list.map_or(mapped.name.part(), |list| list.part);
     let is_beside = self.set.engine.order_parts(part, to.name().part()).is_eq();
-    if reach.raw().is_back() || to.is_view() || !is_beside {
+    if reach.raw().is_back() || to.is_view() || !is_beside || self.is_in_a_view(holds)? {
       return Ok(false);
     }
+    Ok(self.names_a_key(reach, holds, named)?.is_some())
+  }
+
+  /// Which key of its other end a relation names, all of it, each member once and by another of its
+  /// own. The first is the entity's key, and behind it stand those that are `unique`.
+  fn names_a_key(&self, reach: &Reach, holds: Side, named: Side) -> Done<Option<usize>> {
     let pairs = self.pairs(reach, holds, named)?;
     let (mut mine, mut its) = (Vec::new_in(self.alloc()), Vec::new_in(self.alloc()));
     (pairs.iter()).try_for_each(|(one, other)| mine.give(*one).and_then(|()| its.give(*other)))?;
     [&mut mine, &mut its].into_iter().for_each(once);
     if mine.len() < pairs.len() || its.len() < pairs.len() {
-      return Ok(false);
+      return Ok(None);
     }
-    let names = |set: &[Steps]| {
-      let mut all = Vec::new_in(self.alloc());
-      leaves_of(to.of(), set, &mut |leaf| all.give(leaf))?;
-      once(&mut all);
-      Done::Ok(all == its)
-    };
-    let mut sets = [to.of().key()]
+    let to = self.table(named.table).of();
+    for (n, set) in [to.key()]
       .into_iter()
-      .chain(to.of().unique().iter().copied());
-    sets.try_fold(false, |found, set| Ok(found || names(set)?))
+      .chain(to.unique().iter().copied())
+      .enumerate()
+    {
+      let mut all = Vec::new_in(self.alloc());
+      leaves_of(to, set, &mut |leaf| all.give(leaf))?;
+      once(&mut all);
+      if all == its {
+        return Ok(Some(n));
+      }
+    }
+    Ok(None)
+  }
+
+  /// Whether one side of a relation lies in a view. Of a collection's elements their own mapping says
+  /// it, if the set has one, and else every mapping that has them there.
+  fn is_in_a_view(&self, side: Side) -> Done<bool> {
+    let mapped = &self.set.tables[side.table as usize];
+    let Some(list) = side.list.and_then(|list| self.set.list(mapped, list)) else {
+      return Ok(self.table(side.table).is_view());
+    };
+    if let Label::Stated(name) = list.name
+      && let Some(n) = self.mapped((list.part, name))
+    {
+      return Ok(self.table(n).is_view());
+    }
+    let made = self.names.as_str()?;
+    let mut there = self.set.lists.iter();
+    Ok(there.all(|other| !self.is_one_table(other, list, made) || self.table(other.of).is_view()))
   }
 
   /// The indexes that a mapping declares, for its rows and for the elements of its collections.

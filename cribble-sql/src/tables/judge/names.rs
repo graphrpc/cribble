@@ -5,7 +5,9 @@ use super::{Done, Judge};
 use crate::{
   Fault, Word,
   elements::RawElements,
-  fault::{DisagreeFault, GuardedFault, SameCheckFault, SameColumnFault, SameTableFault},
+  fault::{
+    DisagreeFault, GuardedFault, OfViewFault, SameCheckFault, SameColumnFault, SameTableFault,
+  },
   sqlite::constraint::{hash, is_level},
   tables::{Column, Label, ListTable, Role, Span},
   words::whole,
@@ -109,7 +111,28 @@ impl<A: Allocator + Clone> Judge<'_, A> {
       let guarded = GuardedFault::new(self.place(list.of, list.at), of);
       self.tell(list.of, Fault::Guarded(guarded))?
     }
+    if let Some(said) = said
+      && self.table(n).is_view()
+      && !self.table(list.of).is_view()
+    {
+      self.in_a_view(list, said)?
+    }
     self.agree(list, n, None, self.set.tables[n as usize].columns)
+  }
+
+  /// What a mapping of a view cannot say, no other says of the elements that lie there.
+  fn in_a_view(&mut self, list: ListTable, said: &RawElements<A>) -> Done {
+    let words = said.words().runs().map(|(at, run)| (at, run[0].1.word()));
+    let unindexed = said
+      .is_unindexed()
+      .then_some((Steps::NONE, Word::Unindexed));
+    let mut words = words
+      .chain(unindexed)
+      .filter(|(_, word)| word.is_about_a_table());
+    words.try_for_each(|(at, word)| {
+      let place = self.place(list.of, whole(Some(list.at), at));
+      self.tell(list.of, Fault::OfView(OfViewFault::new(place, word)))
+    })
   }
 
   /// Whether the columns of a collection's table are as the other side has them: another mapping's

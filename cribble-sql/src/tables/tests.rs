@@ -563,14 +563,14 @@ fn one_set_for_each_fault() {
   one(
     bare().with(plan(Table::view(PLANS)).unchecked(Plan::AMOUNT)),
     bare().with(plans().unchecked(Plan::AMOUNT)),
-    "plan: Plan.amount: `unchecked` is about a table, and this is a view: say it of the table \
+    "plan: Plan.amount: `unchecked` is about a table, and this lies in a view: say it of the table \
      beneath",
   );
   one(
     builder().with(view().elements(Board::TIES, Elements::new().unindexed())),
     builder().with(boards().elements(Board::TIES, Elements::new().unindexed())),
-    "old_board: Board.ties: `unindexed` is about a table, and this is a view: say it of the table \
-     beneath",
+    "old_board: Board.ties: `unindexed` is about a table, and this lies in a view: say it of the \
+     table beneath",
   );
   one(
     named().with(plan(Table::view(OLD_PLANS)).like(OLD_PLANS).like(PLANS)),
@@ -595,13 +595,13 @@ fn one_set_for_each_fault() {
      32,767 columns, the most that any build of SQLite takes: `lacks` ends it",
   );
 
-  // Unenforceable, LongIndex, Unsortable
+  // Unenforceable
   let both = |projects, plans| builder().with::<Project>(projects).with::<Plan>(plans);
   let refused = |project: &str, relation: &str| {
     format!(
       "{project}: {relation}: a FOREIGN KEY is a reference that this table or one of its \
        collections holds, to the key or a `unique` of a table in the same part of the database, \
-       with each column once: if another table holds it, say it there"
+       with each column once, and neither end is a view: if another table holds it, say it there"
     )
   };
   let from = || Table::new(PROJECTS).lacks(Project::ISSUES);
@@ -639,17 +639,37 @@ fn one_set_for_each_fault() {
     tied(named_by(), Table::new(BOARDS).enforced(ties)),
     &refused("issue", "Issue.tied"),
   );
-  let joined = |plans| {
-    let issues = told(planned(Table::new(ISSUES)));
-    builder()
-      .with(issues.enforced(Issue::PLAN))
-      .with::<Plan>(plans)
-  };
+  let joined = |issues: Table<Issue>, plans| builder().with(told(issues)).with::<Plan>(plans);
+  let to_plan = || planned(Table::new(ISSUES));
   one(
-    joined(plan(Table::view(PLANS))),
-    joined(plans()),
+    joined(to_plan().enforced(Issue::PLAN), plan(Table::view(PLANS))),
+    joined(to_plan().enforced(Issue::PLAN), plans()),
     &refused("issue", "Issue.plan"),
   );
+
+  // OfView, of a relation whose other end would have the index
+  let refused = |relation: &str| {
+    format!(
+      "{relation}: `unindexed` is about a table, and this lies in a view: say it of the table \
+       beneath"
+    )
+  };
+  one(
+    joined(to_plan().unindexed(Issue::PLAN), plan(Table::view(PLANS))),
+    joined(to_plan().unindexed(Issue::PLAN), plans()),
+    &refused("issue: Issue.plan"),
+  );
+  // to find one row by its key takes none
+  one(
+    both(from().unindexed(Project::PLAN), Table::view(PLANS)),
+    both(
+      project(Table::view(PROJECTS)),
+      Table::new(PLANS).unindexed(Plan::PROJECT),
+    ),
+    &refused("project: Project.plan"),
+  );
+
+  // LongIndex, Unsortable
   let index = |pins| (1..pins).fold(Index::on(Plan::ID), |index, _| index.and(Plan::ID));
   let long = "plan: an index pins at most eight members, and sorts by at most eight keys, or 256 with those that the entity's key adds";
   one(
