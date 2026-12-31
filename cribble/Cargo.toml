@@ -26,7 +26,7 @@ derive = ["dep:cribble-derive"]
 cribble-derive = { workspace = true, optional = true }
 cribble-model = { workspace = true }
 packvec = { workspace = true }
-vitrina = { workspace = true }
+vitrina = { workspace = true, features = ["derive"] }
 
 [lints]
 workspace = true

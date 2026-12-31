@@ -3,8 +3,10 @@
 # that no driver, runtime or parser gets there unseen. A new dependency adds its name here.
 set -euo pipefail
 
-tools="cribble-model cribble-codegen cribble-derive proc-macro2 quote syn unicode-ident"
-core="cribble packvec typenum vitrina cower rustversion"
+view="vitrina vitrina-derive vitrina-grammar vitrina-codegen cower rustversion heck proc-macro2 quote syn
+  unicode-ident"
+tools="cribble-model cribble-codegen cribble-derive $view"
+core="cribble packvec typenum"
 bad=0
 
 # <crate> <the crates that may stand in its tree>
@@ -25,7 +27,7 @@ tree() {
   done
 }
 
-tree cribble-model
+tree cribble-model $view
 tree cribble-codegen $tools
 tree cribble-derive $tools
 tree cribble $tools $core
