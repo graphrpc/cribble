@@ -3,14 +3,15 @@
 
     python3 -I postgres.py                 runs against a private Postgres cluster (or PGHOST if set)
     python3 -I postgres.py emit out.sql    writes the psql script to out.sql without running it
+    python3 -I postgres.py bench           measures lookup timings and planner estimates on 100,000 rows
 
 Imports the evaluator, row generator and random filter generator from diff.py. Every operand is written as a typed literal,
 matching the parameter types that cribble binds. Each flag puts one error back, which this test must see as wrong rows:
   --bare-eq, --no-collation, --octet-ends-with, --bare-ends-with, --locale-lower, --not-any-null,
   --flags-any-eq, --round-instant, --round-decimal, --check-range-only, --array-any-null,
   --array-length, --one-way, --no-nulls-after, --engine-nulls, --bad-key-pair, --raw-nul,
-  --fold-first, --row-value-always."""
-import functools, math, os, random, re, shutil, signal, subprocess, sys, tempfile
+  --fold-first, --row-value-always, --two-in-keys."""
+import functools, math, os, random, re, shutil, signal, statistics, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff as d
@@ -20,13 +21,13 @@ FLAGS = (
     "bare-eq", "no-collation", "octet-ends-with", "bare-ends-with", "locale-lower",
     "not-any-null", "flags-any-eq", "round-instant", "round-decimal", "check-range-only",
     "array-any-null", "array-length", "one-way", "no-nulls-after", "engine-nulls",
-    "bad-key-pair", "raw-nul", "fold-first", "row-value-always",
+    "bad-key-pair", "raw-nul", "fold-first", "row-value-always", "two-in-keys",
 )
 (
     BARE_EQ, NO_COLLATION, OCTET_ENDS, BARE_ENDS, LOCALE_LOWER,
     NOT_ANY_NULL, FLAGS_ANY_EQ, ROUND_INSTANT, ROUND_DECIMAL, CHECK_RANGE_ONLY,
     ARRAY_ANY_NULL, ARRAY_LENGTH, ONE_WAY, NO_NULLS_AFTER, ENGINE_NULLS,
-    BAD_KEY_PAIR, RAW_NUL, FOLD_FIRST, ROW_ALWAYS,
+    BAD_KEY_PAIR, RAW_NUL, FOLD_FIRST, ROW_ALWAYS, TWO_IN_KEYS,
 ) = ("--" + f in sys.argv for f in FLAGS)
 
 # Exact PostgreSQL timestamptz bounds in microseconds since 1970-01-01T00:00:00Z:
@@ -361,6 +362,17 @@ def add_text_collation_checks(out, data, counts):
                 q = statement(f, text_col=col, bare_eq=bare)
                 emit_id_check(out, "_n_text", f"eq:{col}:{'bare' if bare else 'c'}:{n}", q, want)
                 n += 1
+        # Both forms together: (x = $1 AND x COLLATE "C" = $1) over all three columns (positive equality).
+        f_pos = ("cmp", "s", needle, "=")
+        want_pos = [r["id"] for r in data if ev(f_pos, r) is True]
+        for col in ("s", "s_c", "s_ci"):
+            if "\0" in needle:
+                q_both = 'SELECT "lv0"."id" FROM "t" AS "lv0" WHERE false'
+            else:
+                p = lit_text(needle)
+                q_both = f'SELECT "lv0"."id" FROM "t" AS "lv0" WHERE ("lv0"."{col}" = {p} AND "lv0"."{col}" COLLATE "C" = {p})'
+            emit_id_check(out, "_n_text", f"eq:{col}:both:{n}", q_both, want_pos)
+            n += 1
     # 2. Text lists (= ANY / <> ALL) at lengths 0, 1, 2, 5, 140 across all three columns (including NUL items).
     g = random.Random(20261231)
     for col in ("s", "s_c", "s_ci"):
@@ -376,6 +388,17 @@ def add_text_collation_checks(out, data, counts):
                     q = statement(f, text_col=col, bare_eq=(col == "s_ci" and BARE_EQ and not ci))
                     emit_id_check(out, "_n_text", f"tlist:{col}:{length}:{int(neg)}:{int(ci)}:{n}", q, want)
                     n += 1
+            # Both forms together for positive = ANY: (x = ANY($1) AND x COLLATE "C" = ANY($1)).
+            f_any = ("in", "s", base, False)
+            want_any = [r["id"] for r in data if ev(f_any, r) is True]
+            ok_items = [v for v in base if "\0" not in v]
+            if not ok_items:
+                q_any_both = 'SELECT "lv0"."id" FROM "t" AS "lv0" WHERE false'
+            else:
+                arr = lit_array("s", ok_items)
+                q_any_both = f'SELECT "lv0"."id" FROM "t" AS "lv0" WHERE ("lv0"."{col}" = ANY({arr}) AND "lv0"."{col}" COLLATE "C" = ANY({arr}))'
+            emit_id_check(out, "_n_text", f"tlist:{col}:both:{length}:{n}", q_any_both, want_any)
+            n += 1
     # 3. starts_with, ends_with & contains across all three columns (shorter texts, empty text, multi-byte UTF-8, NUL needles).
     for needle in ("", "a", "A", ".txt", "txt", "x.TXT", "\u00e9", "\u00c9", "\U0010ffff", "a\0b", "\0"):
         for op in ("starts", "ends", "has"):
@@ -989,6 +1012,7 @@ PLAN_CASES = [
     ("eq bare",          "sa", "(text)",        'SELECT a FROM {tbl} WHERE s = $1', "cond_s"),
     ("eq col C",         "sa", "(text)",        'SELECT a FROM {tbl} WHERE s COLLATE "C" = $1', "cond_s"),
     ("eq op C",          "sa", "(text)",        'SELECT a FROM {tbl} WHERE s = $1 COLLATE "C"', "cond_s"),
+    ("eq both",          "sa", "(text)",        'SELECT a FROM {tbl} WHERE (s = $1 AND s COLLATE "C" = $1)', "cond_s"),
     ("gt bare",          "sa", "(text)",        'SELECT a FROM {tbl} WHERE s > $1', "cond_s"),
     ("gt col C",         "sa", "(text)",        'SELECT a FROM {tbl} WHERE s COLLATE "C" > $1', "cond_s"),
     ("gt op C",          "sa", "(text)",        'SELECT a FROM {tbl} WHERE s > $1 COLLATE "C"', "cond_s"),
@@ -997,6 +1021,7 @@ PLAN_CASES = [
     ("range op C",       "sa", "(text, text)",  'SELECT a FROM {tbl} WHERE s >= $1 COLLATE "C" AND s < $2 COLLATE "C"', "cond_s"),
     ("any bare",         "sa", "(text[])",      'SELECT a FROM {tbl} WHERE s = ANY($1)', "cond_s"),
     ("any col C",        "sa", "(text[])",      'SELECT a FROM {tbl} WHERE s COLLATE "C" = ANY($1)', "cond_s"),
+    ("any both",         "sa", "(text[])",      'SELECT a FROM {tbl} WHERE (s = ANY($1) AND s COLLATE "C" = ANY($1))', "cond_s"),
     ("rowval bare",      "sa", "(text, int8)",  'SELECT a FROM {tbl} WHERE (s, a) > ($1, $2)', "cond_s"),
     ("rowval col C",     "sa", "(text, int8)",  'SELECT a FROM {tbl} WHERE (s COLLATE "C", a) > ($1, $2)', "cond_s"),
     ("rowval op C",      "sa", "(text, int8)",  'SELECT a FROM {tbl} WHERE (s, a) > ($1 COLLATE "C", $2)', "cond_s"),
@@ -1004,6 +1029,10 @@ PLAN_CASES = [
     ("order col C",      "sa", "()",            'SELECT a FROM {tbl} ORDER BY s COLLATE "C", a LIMIT 10', "order"),
     ("unnest bare",      "as", "(int8[], text[])", 'SELECT a, s FROM {tbl} WHERE (a, s) IN (SELECT * FROM unnest($1, $2))', "cond_both"),
     ("unnest col C",     "as", "(int8[], text[])", 'SELECT a, s FROM {tbl} WHERE (a, s COLLATE "C") IN (SELECT * FROM unnest($1, $2))', "cond_both"),
+    ("exists col C (a,s)", "as", "(int8[], text[])", 'SELECT a, s FROM {tbl} WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE {tbl}.a = u.k0 AND {tbl}.s COLLATE "C" = u.k1)', "cond_both"),
+    ("exists both (a,s)",  "as", "(int8[], text[])", 'SELECT a, s FROM {tbl} WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE {tbl}.a = u.k0 AND {tbl}.s = u.k1 AND {tbl}.s COLLATE "C" = u.k1)', "cond_both"),
+    ("exists col C (s,a)", "sa", "(int8[], text[])", 'SELECT a, s FROM {tbl} WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE {tbl}.a = u.k0 AND {tbl}.s COLLATE "C" = u.k1)', "cond_both"),
+    ("exists both (s,a)",  "sa", "(int8[], text[])", 'SELECT a, s FROM {tbl} WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE {tbl}.a = u.k0 AND {tbl}.s = u.k1 AND {tbl}.s COLLATE "C" = u.k1)', "cond_both"),
 ]
 
 PLAN_TABLES = [
@@ -1013,12 +1042,13 @@ PLAN_TABLES = [
     ("dd", 'text',             '(s, a)',                    '(a, s)'),
 ]
 
-# Expected index usability: (col_coll, idx_coll) -> whether bare matches idx / C matches idx.
-# Bare spellings inherit the column's collation, matching iff col_coll == idx_coll.
-# COLLATE "C" spellings force "C", matching iff idx_coll == "C".
+# Expected index usability across all four (column, index) collation pairs.
+# A COLLATE "C" column with a "default" index contradicts its own column, so every spelling is no there.
 def plan_expected(case_name, tbl_key):
     col_c = tbl_key[0] == "c"
     idx_c = tbl_key[1] == "c"
+    if "both" in case_name:
+        return not (col_c and not idx_c)
     if "bare" in case_name:
         return col_c == idx_c
     return idx_c
@@ -1079,6 +1109,7 @@ def build_script(schema="cribble_pg_filters", cleanup_schema=False):
     out = [
         r"\set ON_ERROR_STOP on",
         "SET client_min_messages = warning;",
+        "SET synchronous_commit = off;",
         "SET TimeZone = 'UTC';",
         "SET standard_conforming_strings = on;",
         "SELECT 'version:' || current_setting('server_version');",
@@ -1219,22 +1250,30 @@ END $$;""",
         asked_ok = [v for v in asked if "\0" not in v]
         pairs_ok = [(a, v) for a, v in pairs if "\0" not in v]
         for sfx, _, ws in key_specs:
-            # One-part text key
+            # One-part text key: single COLLATE "C" and both forms (bare AND COLLATE "C")
             want1 = sorted(set(asked) & set(ws))
             want1_s = ",".join(hex_utf8(x) for x in want1)
             if not asked_ok:
                 q1 = f'SELECT encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_{sfx}" AS "lv0" WHERE false'
+                q1b = q1
             else:
+                arr1 = lit_array("s", asked_ok)
                 lhs1 = '"lv0"."code"' if (sfx == "ci" and BARE_EQ) else '"lv0"."code" COLLATE "C"'
                 q1 = (f'SELECT encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_{sfx}" AS "lv0" '
-                      f'WHERE {lhs1} = ANY({lit_array("s", asked_ok)}) ORDER BY "lv0"."code" COLLATE "C"')
+                      f'WHERE {lhs1} = ANY({arr1}) ORDER BY "lv0"."code" COLLATE "C"')
+                q1b = (f'SELECT encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_{sfx}" AS "lv0" '
+                       f'WHERE ("lv0"."code" = ANY({arr1}) AND "lv0"."code" COLLATE "C" = ANY({arr1})) '
+                       f'ORDER BY "lv0"."code" COLLATE "C"')
             emit_key_check(out, "_n_keys", f"keys1:{sfx}:{i}", q1, want1_s)
             sets += 1
-            # Two-part (int8, text) key via unnest
+            emit_key_check(out, "_n_keys", f"keys1:{sfx}:both:{i}", q1b, want1_s)
+            sets += 1
+            # Two-part (int8, text) key via one EXISTS over one unnest: COLLATE "C" alone and both forms
             want2 = sorted({(a, v) for a, v in pairs if a < 3 and v in ws[a:]})
             want2_s = ",".join(f"{a}:{hex_utf8(v)}" for a, v in want2)
             if not pairs_ok:
                 q2 = f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" WHERE false'
+                q2b = q2
             elif BAD_KEY_PAIR:
                 # Planted error: match the two arrays independently (wrong pairing).
                 a_arr = lit_array("n", [a for a, _ in pairs_ok])
@@ -1242,15 +1281,57 @@ END $$;""",
                 q2 = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
                       f'WHERE "lv0"."a" = ANY({a_arr}) AND "lv0"."code" COLLATE "C" = ANY({s_arr}) '
                       f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
+                q2b = q2
             else:
                 a_arr = lit_array("n", [a for a, _ in pairs_ok])
                 s_arr = lit_array("s", [v for _, v in pairs_ok])
-                lhs2 = '("lv0"."a", "lv0"."code")' if (sfx == "ci" and BARE_EQ) else '("lv0"."a", "lv0"."code" COLLATE "C")'
+                cmp_c = '"lv0"."code" = "lv1"."k1"' if (sfx == "ci" and BARE_EQ) else '"lv0"."code" COLLATE "C" = "lv1"."k1"'
                 q2 = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
-                      f'WHERE {lhs2} IN (SELECT * FROM unnest({a_arr}, {s_arr})) '
+                      f'WHERE EXISTS (SELECT 1 FROM unnest({a_arr}, {s_arr}) AS "lv1"("k0", "k1") '
+                      f'WHERE "lv0"."a" = "lv1"."k0" AND {cmp_c}) '
                       f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
+                if TWO_IN_KEYS:
+                    q2b = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
+                           f'WHERE (("lv0"."a", "lv0"."code") IN (SELECT * FROM unnest({a_arr}, {s_arr})) '
+                           f'AND ("lv0"."a", "lv0"."code" COLLATE "C") IN (SELECT * FROM unnest({a_arr}, {s_arr}))) '
+                           f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
+                else:
+                    q2b = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
+                           f'WHERE EXISTS (SELECT 1 FROM unnest({a_arr}, {s_arr}) AS "lv1"("k0", "k1") '
+                           f'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" = "lv1"."k1" AND "lv0"."code" COLLATE "C" = "lv1"."k1") '
+                           f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
             emit_key_check(out, "_n_keys", f"keys2:{sfx}:{i}", q2, want2_s)
             sets += 1
+            emit_key_check(out, "_n_keys", f"keys2:{sfx}:both:{i}", q2b, want2_s)
+            sets += 1
+    # Named 1-row regression case over a nondeterministic column with case-variant pairs in the input array.
+    out.append('CREATE TABLE "one_row_ci"("a" int8 NOT NULL, "code" text NOT NULL COLLATE "ci", PRIMARY KEY ("a", "code"));')
+    out.append('INSERT INTO "one_row_ci" VALUES (\'2\'::int8, E\'ab\'::text);')
+    q_one_c = (
+        'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_row_ci" AS "lv0" '
+        'WHERE EXISTS (SELECT 1 FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[]) AS "lv1"("k0", "k1") '
+        'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" COLLATE "C" = "lv1"."k1")'
+    )
+    if TWO_IN_KEYS:
+        q_one_b = (
+            'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_row_ci" AS "lv0" '
+            'WHERE (("lv0"."a", "lv0"."code") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])) '
+            'AND ("lv0"."a", "lv0"."code" COLLATE "C") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])))'
+        )
+    else:
+        q_one_b = (
+            'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_row_ci" AS "lv0" '
+            'WHERE EXISTS (SELECT 1 FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[]) AS "lv1"("k0", "k1") '
+            'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" = "lv1"."k1" AND "lv0"."code" COLLATE "C" = "lv1"."k1")'
+        )
+    emit_key_check(out, "_n_keys", "keys2:one_row_ci:c", q_one_c, f"2:{hex_utf8('ab')}")
+    emit_key_check(out, "_n_keys", "keys2:one_row_ci:both", q_one_b, f"2:{hex_utf8('ab')}")
+    sets += 2
+    out.append(
+        'SELECT \'two_in_ci_rows:\' || count(*) FROM "one_row_ci" AS "lv0" '
+        'WHERE (("lv0"."a", "lv0"."code") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])) '
+        'AND ("lv0"."a", "lv0"."code" COLLATE "C") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])));'
+    )
     out.append("SELECT 'count:keys:' || currval('_n_keys');")
     out.append("COMMIT;")
     counts["keys"] = sets
@@ -1344,7 +1425,137 @@ def run_psql(script):
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGINT, old_int)
 
+def run_bench():
+    """Measure lookup time and planner row estimates on 100,000 rows (default collation): both forms vs index-fitting form."""
+    initdb, pg_ctl, psql = find_pg_bin("initdb"), find_pg_bin("pg_ctl"), find_pg_bin("psql")
+    pgdir = tempfile.mkdtemp(prefix="lvpg.", dir="/private/tmp")
+    data = os.path.join(pgdir, "data")
+    log = os.path.join(pgdir, "pg.log")
+    started = False
+
+    def cleanup():
+        nonlocal started
+        if started:
+            subprocess.run([pg_ctl, "-D", data, "-m", "immediate", "stop"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            started = False
+        shutil.rmtree(pgdir, ignore_errors=True)
+
+    try:
+        subprocess.run([initdb, "-D", data, "-U", "postgres",
+                        "--encoding=UTF8", "--locale-provider=icu", "--icu-locale=en-US", "--no-sync"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        subprocess.run([pg_ctl, "-D", data, "-l", log,
+                        "-o", f"-c listen_addresses='' -k {pgdir} -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c shared_buffers=256MB -c work_mem=32MB",
+                        "start"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        started = True
+
+        def run_sql(sql_text):
+            r = subprocess.run([psql, "-X", "-q", "-t", "-A", "-h", pgdir, "-U", "postgres", "-d", "postgres"],
+                               input=sql_text, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"bench failed:\n{r.stderr}")
+            return r.stdout
+
+        ver = run_sql("SELECT current_setting('server_version');").strip()
+        run_sql("""
+\\set ON_ERROR_STOP on
+CREATE UNLOGGED TABLE t_def (s text NOT NULL, a int8 NOT NULL, payload int8 NOT NULL);
+INSERT INTO t_def SELECT 'k' || to_char(i, 'FM000000'), i, i FROM generate_series(1, 100000) i;
+CREATE UNIQUE INDEX t_def_pk ON t_def (s);
+CREATE UNIQUE INDEX t_def_as ON t_def (a, s);
+CREATE UNLOGGED TABLE t_dup (s text NOT NULL, a int8 NOT NULL, payload int8 NOT NULL);
+INSERT INTO t_dup SELECT 'g' || to_char((i % 1000), 'FM0000'), i % 50, i FROM generate_series(1, 100000) i;
+CREATE INDEX t_dup_s ON t_dup (s);
+CREATE INDEX t_dup_as ON t_dup (a, s);
+CREATE UNLOGGED TABLE t_c (s text NOT NULL, a int8 NOT NULL, payload int8 NOT NULL);
+INSERT INTO t_c SELECT 'k' || to_char(i, 'FM000000'), i, i FROM generate_series(1, 100000) i;
+CREATE UNIQUE INDEX t_c_pk ON t_c (s COLLATE "C");
+CREATE UNIQUE INDEX t_c_as ON t_c (a, s COLLATE "C");
+ANALYZE t_def, t_dup, t_c;
+""")
+        a10 = "{" + ",".join(str(i) for i in range(1, 11)) + "}"
+        s10 = "{" + ",".join(f'"k{i:06d}"' for i in range(1, 11)) + "}"
+        g10 = "{" + ",".join(f'"g{i:04d}"' for i in range(1, 11)) + "}"
+        a100 = "{" + ",".join(str(i) for i in range(1, 101)) + "}"
+        s100 = "{" + ",".join(f'"k{i:06d}"' for i in range(1, 101)) + "}"
+        cases = [
+            # (label, pdecl, fit_sql, both_sql, args)
+            ("unique def-idx: = (1 row)", "(text)",
+             'SELECT payload FROM t_def WHERE s = $1',
+             'SELECT payload FROM t_def WHERE (s = $1 AND s COLLATE "C" = $1)',
+             "('k050000'::text)"),
+            ("unique def-idx: = ANY (10)", "(text[])",
+             'SELECT payload FROM t_def WHERE s = ANY($1)',
+             'SELECT payload FROM t_def WHERE (s = ANY($1) AND s COLLATE "C" = ANY($1))',
+             f"('{s10}'::text[])"),
+            ("unique def-idx: = ANY (100)", "(text[])",
+             'SELECT payload FROM t_def WHERE s = ANY($1)',
+             'SELECT payload FROM t_def WHERE (s = ANY($1) AND s COLLATE "C" = ANY($1))',
+             f"('{s100}'::text[])"),
+            ("unique def-idx: EXISTS unnest 2-part (10)", "(int8[], text[])",
+             'SELECT payload FROM t_def WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE t_def.a = u.k0 AND t_def.s = u.k1)',
+             'SELECT payload FROM t_def WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE t_def.a = u.k0 AND t_def.s = u.k1 AND t_def.s COLLATE "C" = u.k1)',
+             f"('{a10}'::int8[], '{s10}'::text[])"),
+            ("unique def-idx: EXISTS unnest 2-part (100)", "(int8[], text[])",
+             'SELECT payload FROM t_def WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE t_def.a = u.k0 AND t_def.s = u.k1)',
+             'SELECT payload FROM t_def WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE t_def.a = u.k0 AND t_def.s = u.k1 AND t_def.s COLLATE "C" = u.k1)',
+             f"('{a100}'::int8[], '{s100}'::text[])"),
+            ("non-unique def-idx (100 rows/val): =", "(text)",
+             'SELECT payload FROM t_dup WHERE s = $1',
+             'SELECT payload FROM t_dup WHERE (s = $1 AND s COLLATE "C" = $1)',
+             "('g0050'::text)"),
+            ("non-unique def-idx (100 rows/val): = ANY (10)", "(text[])",
+             'SELECT payload FROM t_dup WHERE s = ANY($1)',
+             'SELECT payload FROM t_dup WHERE (s = ANY($1) AND s COLLATE "C" = ANY($1))',
+             f"('{g10}'::text[])"),
+            ("unique C-idx on def col: = (1 row)", "(text)",
+             'SELECT payload FROM t_c WHERE s COLLATE "C" = $1',
+             'SELECT payload FROM t_c WHERE (s = $1 AND s COLLATE "C" = $1)',
+             "('k050000'::text)"),
+            ("unique C-idx on def col: = ANY (100)", "(text[])",
+             'SELECT payload FROM t_c WHERE s COLLATE "C" = ANY($1)',
+             'SELECT payload FROM t_c WHERE (s = ANY($1) AND s COLLATE "C" = ANY($1))',
+             f"('{s100}'::text[])"),
+            ("unique C-idx on def col: EXISTS unnest (100)", "(int8[], text[])",
+             'SELECT payload FROM t_c WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE t_c.a = u.k0 AND t_c.s COLLATE "C" = u.k1)',
+             'SELECT payload FROM t_c WHERE EXISTS (SELECT 1 FROM unnest($1, $2) AS u(k0, k1) WHERE t_c.a = u.k0 AND t_c.s = u.k1 AND t_c.s COLLATE "C" = u.k1)',
+             f"('{a100}'::int8[], '{s100}'::text[])"),
+        ]
+        print(f"Both-forms benchmark on PostgreSQL {ver} (100,000 rows, default ICU en-US column, force_generic_plan, median of 5 runs)")
+        print(f"  {'Case':<46} | {'Fit ms':>7} | {'Both ms':>7} | {'Est fit':>8} | {'Est both':>8} | {'Ratio':>7} | Plan (both)")
+        for lbl, pdecl, fit_sql, both_sql, args in cases:
+            def meas(q_sql):
+                ms, est, top = [], None, ""
+                stmt = ["\\set ON_ERROR_STOP on", "SET plan_cache_mode = force_generic_plan;",
+                        f"PREPARE bp{pdecl} AS {q_sql};", f"EXECUTE bp{args};"]
+                for i in range(5):
+                    stmt.append(f"SELECT 'r:{i}';")
+                    stmt.append(f"EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON) EXECUTE bp{args};")
+                out_s = run_sql("\n".join(stmt))
+                cur = -1
+                for ln in out_s.splitlines():
+                    if ln.startswith("r:"):
+                        cur = int(ln.split(":")[1])
+                    elif cur == 0 and est is None and "rows=" in ln:
+                        m = re.search(r"rows=(\d+)", ln)
+                        if m: est = int(m.group(1))
+                        top = ln.strip().split("  (")[0]
+                    elif "Execution Time:" in ln:
+                        ms.append(float(ln.split("Execution Time:")[1].strip().split()[0]))
+                return statistics.median(ms), est, top
+            f_ms, f_est, _ = meas(fit_sql)
+            b_ms, b_est, b_top = meas(both_sql)
+            ratio = f"{f_est / b_est:.1f}x" if (f_est and b_est) else "-"
+            print(f"  {lbl:<46} | {f_ms:7.3f} | {b_ms:7.3f} | {f_est:8d} | {b_est:8d} | {ratio:>7} | {b_top}")
+    finally:
+        cleanup()
+
 def main():
+    if "bench" in sys.argv:
+        run_bench()
+        return 0
     if "emit" in sys.argv:
         path = sys.argv[sys.argv.index("emit") + 1]
         script, _, _ = build_script()
@@ -1363,6 +1574,7 @@ def main():
         return 1
 
     version = ""
+    two_in_ci_rows = None
     wrong = {}
     got_counts = {}
     index_plans = {}
@@ -1378,6 +1590,8 @@ def main():
             index_plans[cur_plan].append(line)
         elif line.startswith("version:"):
             version = line.split(":", 1)[1]
+        elif line.startswith("two_in_ci_rows:"):
+            two_in_ci_rows = int(line.split(":", 1)[1])
         elif line.startswith("count:"):
             _, sec, val = line.split(":")
             got_counts[sec] = int(val)
@@ -1413,6 +1627,8 @@ def main():
     print(f"filters: {got_counts.get('filter', 0)} on {nrows} rows, {kept} kept, {unknown} unknown, {whole} folded whole; wrong: {len(wrong.get('filter', []))}")
     print(f"seeks: {got_counts.get('seek', 0)} positions, honest or not, both ways, {by_row} by a row value; wrong: {len(wrong.get('seek', []))}")
     print(f"sets of keys: {got_counts.get('keys', 0)}, 1-part and 2-part via unnest, over default/C/ICU-ci columns; wrong: {len(wrong.get('keys1', [])) + len(wrong.get('keys2', []))}")
+    if two_in_ci_rows is not None:
+        print(f"two-IN diagnostic on 1-row nondeterministic table: {two_in_ci_rows} row(s)")
     for sec, label in (
         ("text", "text collations, NUL ranges, flags precedence"),
         ("ts", "instants (ns rewrite, 4714 BC .. 294276)"),
