@@ -10,6 +10,8 @@ pub(super) struct Names<'a, A: Allocator> {
   /// Nobody is asked of the server's own conditions.
   policy: Option<&'a dyn Policy>,
   limits: &'a Limits,
+  /// Whether whoever asks has named what is asked for.
+  named: bool,
   /// A path for each scope that is open, the outermost first.
   via: Vec<FieldPath, A>,
 }
@@ -19,7 +21,16 @@ impl<'a, A: Allocator> Names<'a, A> {
     Self {
       policy,
       limits,
+      named: true,
       via: Vec::new_in(alloc),
+    }
+  }
+
+  /// The same for ways that whoever asks has not named.
+  fn unnamed(self) -> Self {
+    Self {
+      named: false,
+      ..self
     }
   }
 
@@ -42,9 +53,9 @@ impl<'a, A: Allocator> Names<'a, A> {
   /// the type that states it: a composite for the same use as what is in it, and a reference that the
   /// way passes for a condition on its row.
   ///
-  /// How long the way is comes first, which says nothing of a member. A key may be asked for its
-  /// value in a page token without having been named, so of such a way a refusal tells no more than
-  /// leads to the step that was refused.
+  /// How long the way is comes first, which says nothing of a member. Of a way that nobody named, such
+  /// as that of a key by which rows are asked for, a refusal tells no more than leads to the step that
+  /// was refused.
   pub(super) fn ask(&mut self, at: Steps, here: &Here, usage: Use) -> Result<(), Rejection> {
     self.limits.hold(Limit::Steps, at.len())?;
     let (scopes, mut at, mut here) = (self.via.len(), at, *here);
@@ -62,10 +73,7 @@ impl<'a, A: Allocator> Names<'a, A> {
   /// The same for a way that ends where it passes a relation.
   fn steps(&self, at: Steps, here: &Here, usage: Use) -> Result<(), Rejection> {
     let refused = |at| Rejection::Refused(RefusedRejection::new(here.path(at), usage));
-    let told = |n| match usage {
-      Use::Cursor(_) => at.first(n),
-      _ => at,
-    };
+    let told = |n| if self.named { at } else { at.first(n) };
     let ask = |allows: bool, n| {
       if allows {
         Ok(())
@@ -160,6 +168,10 @@ pub(in crate::plan) fn ask_ways<A: Allocator>(
   alloc: A,
 ) -> Result<(), Rejection> {
   let (mut names, row) = (Names::new(policy, limits, alloc), Here::row(of));
+  if let Use::Cursor(_) = usage {
+    // the finished order has keys that nobody asked for
+    names = names.unnamed()
+  }
   for at in ways {
     names.ask(at, &row, usage)?
   }
@@ -176,7 +188,9 @@ pub(in crate::plan) fn ask_keys<A: Allocator + Clone>(
   profile: Option<&dyn Profile>,
   limits: &Limits,
 ) -> Result<usize, Rejection> {
-  let (mut names, row) = (Names::new(policy, limits, keys.alloc()), Here::row(of));
+  // the request gives values, and the entity or the relation says of which members they are
+  let mut names = Names::new(policy, limits, keys.alloc()).unnamed();
+  let row = Here::row(of);
   let list = |at: Steps| collection(of, at).map(|(list, _)| list);
   let first = keys.members().first();
   let first = first.ok_or_else(|| row.unknown(Steps::NONE))?;
