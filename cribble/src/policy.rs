@@ -38,7 +38,8 @@ pub enum Use {
   Cursor {
     /// Whether the tokens are encrypted, so that no client can read it. How long the value is a token
     /// still tells, unless its [`Seal`](crate::Seal) fills it up. Where that is a secret too, refuse
-    /// the member here.
+    /// the member here. Another entity of the same name and order can show the value itself, if the two
+    /// share a `bind`: see [`Gate::with_seal`](crate::Gate::with_seal).
     #[view(get(rename = is_hidden))]
     hidden: bool,
   },

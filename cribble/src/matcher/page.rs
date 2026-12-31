@@ -57,6 +57,12 @@ impl<E, A: Allocator + Clone> Matcher<'_, E, A> {
   /// is no memory. A client's gate has refused an order that can come to such lengths before a row was
   /// read. The server's own has not.
   ///
+  /// Each row is compared with the values of the request's token. A number there is no longer than its
+  /// key's type can have it, if that states what it [`HOLDS`](crate::Scalar::HOLDS). If not, it is as
+  /// long as the gate lets an operand be, and a row costs the square of that. Through a gate with the
+  /// limits of the server's own code a client's token may have 8 KiB of it: 1,024 limbs, each divided
+  /// about 1,000 times, for each row.
+  ///
   /// Beside the tokens it asks for memory once, for one row more than the page has.
   pub fn page<'r, R: Row<Of = E>>(
     &self,

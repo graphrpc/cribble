@@ -121,7 +121,8 @@ impl<'g> Gate<'g> {
   ///
   /// A token belongs to its entity by name and revision, so two entities of one name and one order
   /// take each other's tokens. Where that matters, give them different revisions, or put the list's
-  /// name into `bind`.
+  /// name into `bind`. It does matter where the tokens of one hide a value: the pages that the other
+  /// begins with them show it, so two such lists must not share a `bind`.
   #[must_use]
   pub const fn with_seal(self, seal: &'g dyn Seal, bind: &'g [u8]) -> Self {
     Self {
