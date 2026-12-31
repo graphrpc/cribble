@@ -70,6 +70,8 @@ mod op;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod operand;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod page;
+#[cfg(any(feature = "std", feature = "alloc"))]
 #[doc(hidden)]
 pub mod plan;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -99,6 +101,7 @@ pub use {
   },
   number::{BadNumber, Fit, NumberBuf},
   op::{Op, Quant},
+  page::{Paging, Take, TakeFirst, TakeLast},
   policy::{CursorUse, FieldRef, InsideUse, Policy, TestUse, Use, Verdict},
   rejection::{
     Ask, LimitRejection, NeedsRowsRejection, NoGuardRejection, NoLargestRejection, NotOneRejection,
@@ -108,7 +111,7 @@ pub use {
     TooLongRejection, UnansweredRejection, UndeclaredBitsRejection, UnfoldedRejection,
     UnknownRejection, UnsaidNullsRejection, UnstorableRejection,
   },
-  request::{RawSortKey, Request, SortKey, Take, Wanted},
+  request::{RawSortKey, Request, SortKey, Wanted},
 };
 
 mod sealed {

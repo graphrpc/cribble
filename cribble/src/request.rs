@@ -1,7 +1,7 @@
 //! What is asked of an entity: which rows, in which order, and how many.
 use crate::{
   Ask, Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta,
-  OutOfMemory, Path, Rejection, Row, Scalar, Steps, ValueRef,
+  OutOfMemory, Path, Rejection, Row, Scalar, Steps, Take, ValueRef,
   filter::{Made, Over, cap, counted, measured},
   memory::{Room, copied},
   meta::leaves,
@@ -109,55 +109,6 @@ impl<E, K> From<Path<E, K, Far>> for Wanted<E> {
       at: path.at(),
       of: PhantomData,
     }
-  }
-}
-
-/// A page of a list: how many rows, from which end, and beyond which position.
-///
-/// It lends its tokens. A request keeps its own copy of them.
-#[derive(Clone, Copy, Default, View)]
-pub struct Take<'t> {
-  /// Whether it is the last rows that are asked for.
-  #[view(get(rename = is_last, const))]
-  last: bool,
-  /// How many rows, if somebody said so.
-  #[view(option, get(by = copy, const), with(const, vis = pub(crate)), skip(ref, ref_mut))]
-  size: Option<u32>,
-  /// The token of the row after which the page starts.
-  #[view(option, get(rename = after_token), with(rename = after), skip(ref, ref_mut))]
-  after: Option<&'t str>,
-  /// The token of the row before which the page ends.
-  #[view(option, get(rename = before_token), with(rename = before), skip(ref, ref_mut))]
-  before: Option<&'t str>,
-}
-
-impl Take<'_> {
-  /// The first rows. Go on by [`after`](Self::after).
-  pub fn first(size: u32) -> Self {
-    Self {
-      size: Some(size),
-      ..Self::default()
-    }
-  }
-
-  /// The last rows, in the order's own direction. Go back by [`before`](Self::before).
-  pub fn last(size: u32) -> Self {
-    Self {
-      last: true,
-      ..Self::first(size)
-    }
-  }
-}
-
-/// It shows no token: one holds a row's values.
-impl fmt::Debug for Take<'_> {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("Take")
-      .field("last", &self.last)
-      .field("size", &self.size)
-      .field("after", &self.after.is_some())
-      .field("before", &self.before.is_some())
-      .finish()
   }
 }
 
@@ -390,10 +341,9 @@ pub(crate) struct Asked<E, A: Allocator = Global> {
   #[view(into(vis = pub(crate), attrs(cfg(test))))]
   keys: Option<KeyList<A>>,
   order: Vec<SortKey<E>, A>,
-  /// This page, and its tokens beside it.
+  /// This page, and its token beside it.
   take: Take<'static>,
-  after: Option<Utf8BytesMut<A>>,
-  before: Option<Utf8BytesMut<A>>,
+  token: Option<Utf8BytesMut<A>>,
   with: Vec<Wanted<E>, A>,
 }
 
@@ -407,7 +357,7 @@ impl<E, A: Allocator + Clone> Asked<E, A> {
   pub(crate) fn unanswered(&self) -> Option<&'static str> {
     if !self.order.is_empty() {
       Some("an order")
-    } else if self.after.is_some() || self.before.is_some() {
+    } else if self.token.is_some() {
       Some("a page token")
     } else if !self.with.is_empty() {
       Some("a member beyond a reference")
@@ -422,14 +372,13 @@ impl<E, A: Allocator + Clone> Asked<E, A> {
   }
 
   fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Asked<E, B>, OutOfMemory> {
-    let token = |t: &Option<Utf8BytesMut<A>>| t.as_deref().map(|t| kept(t, alloc)).transpose();
+    let token = self.token.as_deref().map(|t| kept(t, alloc));
     Ok(Asked {
       filter: self.filter.copy_in(alloc)?,
       keys: self.keys.as_ref().map(|k| k.copy_in(alloc)).transpose()?,
       order: copied(&self.order, |key| Ok(*key), alloc)?,
       take: self.take,
-      after: token(&self.after)?,
-      before: token(&self.before)?,
+      token: token.transpose()?,
       with: copied(&self.with, |member| Ok(*member), alloc)?,
     })
   }
@@ -456,11 +405,7 @@ impl<E, A: Allocator> fmt::Debug for Request<E, A> {
       Ok(asked) => asked,
       Err(why) => return f.debug_tuple("Request").field(why).finish(),
     };
-    let take = Take {
-      after: asked.after.as_deref(),
-      before: asked.before.as_deref(),
-      ..asked.take
-    };
+    let take = asked.take.with_token(asked.token.as_deref());
     f.debug_struct("Request")
       .field("filter", &asked.filter)
       .field("keys", &asked.keys)
@@ -478,8 +423,7 @@ impl<E, A: Allocator + Clone> From<Filter<E, A>> for Request<E, A> {
       keys: None,
       order: Vec::new_in(filter.alloc()),
       take: Take::default(),
-      after: None,
-      before: None,
+      token: None,
       with: Vec::new_in(filter.alloc()),
       filter,
     });
@@ -539,22 +483,18 @@ impl<E, A: Allocator + Clone> Request<E, A> {
     })
   }
 
-  /// This page. Its tokens are copied. No page has more rows than the cap of [`Limit::PageSize`].
+  /// This page: `Take::first(20).after(token)`, or what a gate read. Its token is copied. No page has
+  /// more rows than the cap of [`Limit::PageSize`].
   #[must_use]
-  pub fn take(self, page: Take<'_>) -> Self {
-    let mut tokens = [page.after, page.before].into_iter().flatten();
-    let fits = cap(page.size.unwrap_or(0) as usize, Limit::PageSize)
-      .and_then(|()| tokens.try_for_each(|t| cap(t.len(), Limit::Token)));
+  pub fn take<'t>(self, page: impl Into<Take<'t>>) -> Self {
+    let page = page.into();
+    let fits = cap(page.size().unwrap_or(0) as usize, Limit::PageSize)
+      .and_then(|()| cap(page.token().map_or(0, str::len), Limit::Token));
     self.and(fits, |asked, ()| {
-      let alloc = asked.alloc();
+      let token = page.token().map(|t| kept(t, &asked.alloc()));
       Ok(Asked {
-        take: Take {
-          last: page.last,
-          size: page.size,
-          ..Take::default()
-        },
-        after: page.after.map(|t| kept(t, &alloc)).transpose()?,
-        before: page.before.map(|t| kept(t, &alloc)).transpose()?,
+        take: page.bare(),
+        token: token.transpose()?,
         ..asked
       })
     })

@@ -1,5 +1,5 @@
 use crate::{fixture::*, *};
-use std::{alloc::Global, format};
+use std::{alloc::Global, format, vec};
 
 #[test]
 fn an_operand_is_fitted_and_never_rounded() {
@@ -311,6 +311,52 @@ fn a_number_is_measured_as_it_is_kept() {
     check(&rng.dec(80, 3))
   }
   assert!(seen > 5_000, "{seen}");
+}
+
+/// Whatever holds a number, and whatever its scale: equal ones have the same bytes and the same scale,
+/// and no other form of it passes for that one.
+#[test]
+fn equal_numbers_have_one_form() {
+  let (mut rng, mut loose, mut wide) = (Rng(37), 0, 0);
+  for _ in 0..2_000 {
+    let d = rng.dec(80, 41);
+    let zeros = (rng.below(3) * rng.below(40)) as usize;
+    let digits = [&d.digits[..], &vec![0; zeros]].concat();
+    let d = Dec::of(d.negative, digits, d.scale + zeros);
+    let mut least = d.clone();
+    while least.scale > 0 && least.digits.last().is_none_or(|digit| *digit == 0) {
+      least.digits.pop();
+      least.scale -= 1
+    }
+    stored_as(&d, &mut |how, n| {
+      let one = NumberBuf::reduced_in(n, Global).unwrap();
+      let read = Dec::read(&one.as_number());
+      assert_eq!(read.text(), least.text(), "{} as {how}", d.text());
+      let same = Number::from_reduced(one.as_be(), one.scale);
+      assert!(same.is_some_and(|same| same == n), "{} as {how}", d.text());
+      let sign = if least.negative { 0xff } else { 0 };
+      let longer = [&[sign], one.as_be()].concat();
+      assert!(Number::from_reduced(&longer, one.scale).is_none());
+      if one.scale < n.scale {
+        let other = NumberBuf::try_from(n).unwrap();
+        assert!(Number::from_reduced(other.as_be(), n.scale).is_none());
+        loose += 1;
+        wide += usize::from(n.coefficient().is_none())
+      }
+    })
+  }
+  assert!(loose > 4_000 && wide > 1_000, "{loose} {wide}");
+  // to the end of what a scale can be
+  let power = NumberBuf::parse(&format!("1{:0300}", 0), u32::MAX).unwrap();
+  for (scale, bytes, least) in [
+    (u16::MAX, &[1][..], u16::MAX - 300),
+    (300, &[1], 0),
+    (299, &[10], 0),
+    (301, &[1], 1),
+  ] {
+    let one = NumberBuf::reduced_in(power.as_number().over(scale), Global).unwrap();
+    assert_eq!((one.as_be(), one.scale), (bytes, least))
+  }
 }
 
 #[test]

@@ -497,6 +497,26 @@ fn a_borrowed_operand_takes_what_its_value_takes() {
   assert_eq!((there.held(), own.asked()), (0, before))
 }
 
+/// The page after a row, by the row's token.
+#[test]
+fn a_page_goes_on_in_an_arena() {
+  use cribble::plan::{Form, Order};
+  fn page<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, Rejection> {
+    let row = [LONG, ID].map(|v| Some(ValueRef::Text(v)));
+    let (of, by) = (Meta::of::<Issue>(), [Issue::TITLE.desc().raw()]);
+    let mut links = Vec::new_in(a);
+    let order = Order::resolve(of, by, NullOrder::Smallest, &mut links)?;
+    let form = Form::new(of, &order, &links, 1 << 10);
+    let token = form.write(row)?;
+    let seek = order.after(form.read(&token)?)?;
+    Ok((token, seek))
+  }
+  let arena = Arena::new(1 << 12);
+  let said = beside(|| page(&arena));
+  assert_eq!(said, format!("{:?}", page(Global)));
+  assert!(said.starts_with("Ok(") && arena.used() > 0, "{said}");
+}
+
 #[cfg(case_a_number_for_a_text)]
 fn wrong() -> Filter<Issue> {
   Issue::TITLE.borrowed().eq(&5)

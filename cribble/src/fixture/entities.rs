@@ -261,6 +261,8 @@ macro_rules! keyed {
   };
 }
 
+pub(crate) use {keyed, members};
+
 /// Who asks.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Viewer {

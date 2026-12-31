@@ -19,13 +19,13 @@ fn a_request_keeps_what_it_is_told() {
     .order([Issue::TITLE.desc().nulls_first()])
     .order([Issue::NO.asc(), name.asc().nulls_last()])
     .with(name)
-    .take(Take::last(5).after("a s3cret").before("a s3cret"));
+    .take(Take::last(5).before("a s3cret"));
   let two =
     "[In(Member([Member(1)]), [Number(..)]), In(Member([Member(1)]), [Number(..)]), All(2)]";
   let said = format!("{r:?}");
   assert_eq!(said, format!("{:?}", r.clone()));
   assert!(!said.contains("s3cret"), "{said}");
-  assert!(said.contains("after: true, before: true"), "{said}");
+  assert!(said.contains("token: true"), "{said}");
   let r = asked(r);
   assert_eq!(format!("{:?}", r.filter), two);
   let order = |r: &Asked<Issue>| -> Vec<_> {
@@ -43,21 +43,12 @@ fn a_request_keeps_what_it_is_told() {
   assert_eq!((r.with.len(), r.with[0].at), (1, name.at()));
   let take = (r.take.is_last(), r.take.size());
   assert_eq!(take, (true, Some(5)));
-  let tokens = (r.after.as_deref(), r.before.as_deref());
-  assert_eq!(tokens, (Some("a s3cret"), Some("a s3cret")));
+  assert_eq!(r.token.as_deref(), Some("a s3cret"));
   let none = asked(Issue::NO.eq(1).into());
-  let first = (
-    none.take.is_last(),
-    none.take.size(),
-    none.take.after_token(),
-  );
+  let first = (none.take.is_last(), none.take.size(), none.token.is_none());
   assert_eq!(
     (first, none.order.len(), none.keys.is_none()),
-    ((false, None, None), 0, true)
-  );
-  assert_eq!(
-    (Take::first(3).size(), Take::first(3).is_last()),
-    (Some(3), false)
+    ((false, None, true), 0, true)
   );
 }
 
@@ -320,9 +311,9 @@ fn held<E, A: Allocator + Clone>(r: &Request<E, A>) -> String {
     let values = (0..keys.len()).map(|i| keys.get(i).unwrap().map(text).collect());
     (keys.members(), keys.bytes, values.collect::<Vec<Vec<_>>>())
   });
-  let tokens = [&r.after, &r.before].map(|token| token.as_deref());
+  let token = r.token.as_deref();
   let with: Vec<_> = r.with.iter().map(|member| member.at).collect();
-  format!("{:?}", (&r.filter, keys, &r.order, r.take, tokens, with))
+  format!("{:?}", (&r.filter, keys, &r.order, r.take, token, with))
 }
 
 /// `&Global` is another memory by its type, so that all of it is kept anew.
@@ -333,12 +324,9 @@ fn a_copy_in_another_memory_is_the_same_request() {
     .filter(Issue::NO.eq(1))
     .order([Issue::TITLE.desc().nulls_first(), Issue::NO.asc()])
     .with(name)
-    .take(Take::last(5).after("the row above").before("the row below"));
+    .take(Take::last(5).before("the row below"));
   let said = held(&whole);
-  for part in [
-    r#"[["1", "2"], ["3", "4"]]"#,
-    r#"[Some("the row above"), Some("the row below")]"#,
-  ] {
+  for part in [r#"[["1", "2"], ["3", "4"]]"#, r#"Some("the row below")"#] {
     assert!(said.contains(part), "{said}");
   }
   let refused = Request::list().filter(Issue::NO.is_in(0..));
@@ -525,7 +513,7 @@ fn what_a_request_is_made_of_has_not_grown() {
     size_of::<Request<Issue>>(),
     size_of::<crate::plan::Plan>(),
   ];
-  let most = [18, 416, 56, 272, 480];
+  let most = [18, 416, 56, 224, 464];
   assert!(
     sizes.iter().zip(most).all(|(n, most)| *n <= most),
     "{sizes:?}"
@@ -545,7 +533,7 @@ fn a_request_says_a_limit_before_the_memory() {
   for (over, limit) in [
     (ran_out().filter(User::ID.is_in(0..)), Limit::Items),
     (ran_out().take(Take::first(1).after(&long)), Limit::Token),
-    (ran_out().take(Take::first(1).before(&long)), Limit::Token),
+    (ran_out().take(Take::last(1).before(&long)), Limit::Token),
     (ran_out().order(many), Limit::SortKeys),
   ] {
     assert_eq!(why(over.clone()), Rejection::over(limit));

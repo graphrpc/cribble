@@ -1,4 +1,4 @@
-use super::{Magnitude, Number, log2_of_power};
+use super::{Magnitude, Number, Repr, log2_of_power};
 use crate::{Holds, OutOfMemory, memory::Room};
 use core::{cmp::Ordering, fmt};
 use packvec::BytesMut;
@@ -6,14 +6,17 @@ use std::{
   alloc::{Allocator, Global},
   vec::Vec,
 };
+use vitrina::View;
 
 #[cfg(test)]
 mod tests;
 
 /// A number that is kept: an operand, or one read from text.
-#[derive(Clone)]
+#[derive(Clone, View)]
+#[view(view = none, skip(get))]
 pub struct NumberBuf<A: Allocator = Global> {
   /// The shortest two's complement, big-endian. Zero has no byte.
+  #[view(get(rename = as_be, type = &[u8], fn = BytesMut::as_slice, vis = pub(crate)))]
   be: BytesMut<A>,
   scale: u16,
 }
@@ -45,6 +48,24 @@ impl Number<'_> {
         .saturating_add((limb.ilog2() as usize + 1) / 8 + 1),
       None => usize::from(self.repr.negative()),
     }
+  }
+
+  /// Whether a digit after the point is a zero at the end, so that a smaller scale would do.
+  fn is_loose(&self) -> bool {
+    self.scale > 0
+      && match self.repr {
+        Repr::Small(v) => v % 10 == 0,
+        repr => Magnitude::new(repr).divide(1, &mut |_| {}),
+      }
+  }
+}
+
+impl<'a> Number<'a> {
+  /// The number in the one form that [`NumberBuf::reduced_in`] gives it. `None`: these bytes and
+  /// this scale are another form of it.
+  pub(crate) fn from_reduced(be: &'a [u8], scale: u16) -> Option<Self> {
+    let n = Self::from_be(be, true, false).over(scale);
+    (short(be).len() == be.len() && !n.is_loose()).then_some(n)
   }
 }
 
@@ -136,6 +157,35 @@ impl<A: Allocator> NumberBuf<A> {
       b.copy_from_slice(&n.repr.limb(i).to_be_bytes())
     }
     Self::new_in(be, n.scale, alloc)
+  }
+
+  /// The same with the smallest scale, so that equal numbers have the same bytes and the same scale.
+  /// Only one of more than 128 bits that ends in zeros takes memory for it.
+  pub(crate) fn reduced_in(n: Number<'_>, alloc: A) -> Result<Self, OutOfMemory>
+  where
+    A: Clone,
+  {
+    let mut scale = n.scale;
+    if let Some(mut v) = n.coefficient() {
+      while scale > 0 && v % 10 == 0 {
+        (v, scale) = (v / 10, if v == 0 { 0 } else { scale - 1 })
+      }
+      return Self::new_in(&v.to_be_bytes(), scale, alloc);
+    }
+    let m = Magnitude::new(n.repr);
+    // what 10^k divides, every smaller power divides too
+    let (mut k, mut most) = (0, m.trailing_zeros().min(scale.into()) as u32);
+    while k < most {
+      let half = (k + most).div_ceil(2);
+      match m.divide(half, &mut |_| {}) {
+        true => k = half,
+        false => most = half - 1,
+      }
+    }
+    match k {
+      0 => Self::copy_in(n, alloc),
+      k => Big::over(&m, k, alloc)?.0.keep(scale - k as u16),
+    }
   }
 
   /// The number, borrowed.
@@ -306,13 +356,7 @@ impl Number<'_> {
     if size > bits as u64 + log2_of_power(k) + 2 {
       return Ok(outside());
     }
-    let mut big = Big::new(m.negative, alloc.clone());
-    big.digits.room(m.limbs.saturating_mul(2))?;
-    let whole = m.divide(k, &mut |q| {
-      big.digits.push((q >> 32) as u32);
-      big.digits.push(q as u32)
-    });
-    big.digits.reverse();
+    let (mut big, whole) = Big::over(&m, k, alloc.clone())?;
     // the floor is the quotient; below zero with a rest, one less
     let mut next = Big::new(big.negative, alloc.clone());
     next.digits.room(big.digits.len())?;
@@ -351,6 +395,18 @@ impl<A: Allocator> Big<A> {
       [l as u32, (l >> 32) as u32]
     }));
     Ok(big)
+  }
+
+  /// It over `10^k`, and whether nothing was left.
+  fn over(m: &Magnitude<'_>, k: u32, alloc: A) -> Result<(Self, bool), OutOfMemory> {
+    let mut big = Self::new(m.negative, alloc);
+    big.digits.room(m.limbs.saturating_mul(2))?;
+    let whole = m.divide(k, &mut |q| {
+      big.digits.push((q >> 32) as u32);
+      big.digits.push(q as u32)
+    });
+    big.digits.reverse();
+    Ok((big, whole))
   }
 
   fn mul_add(&mut self, by: u32, add: u32) -> Result<(), OutOfMemory> {

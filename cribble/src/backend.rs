@@ -99,9 +99,9 @@ pub trait Seal {
   /// How many bytes it adds at most.
   fn overhead(&self) -> usize;
 
-  /// Seals the first `len` bytes in place, and says how long they are then. Behind them lie at
-  /// least [`overhead`](Self::overhead) more for it to use. `bind` is what the token belongs to, and
-  /// is not in it: an AEAD's associated data.
+  /// Seals the first `len` bytes in place, and says how long they are then: never less than `len`,
+  /// and at most [`overhead`](Self::overhead) more. Behind them lie at least `overhead` bytes for it
+  /// to use. `bind` is what the token belongs to, and is not in it: an AEAD's associated data.
   fn seal(&self, bind: &[u8], token: &mut [u8], len: usize) -> Result<usize, SealError>;
 
   /// Undoes it, in place too: what is opened is the first bytes of `token`, and so many of them. An

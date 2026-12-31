@@ -5,6 +5,8 @@
 - Values: kinds and their operators, numbers of any width, what a type holds, scalars, enums, and the bytes of stored numbers.
 - Paths, relations and metadata, checked when they are compiled; filters over members, composites, collections and relations; limits.
 - Requests, and what a service brings for them: a policy, what its backend answers, a seal for its page tokens.
+- The order of a list, which leaves no two rows level, and page tokens, which hold a row's place in it. One place has one token, and an order says how long its tokens can be.
+- A page goes one way by its type: `Take::first` offers `after`, and `Take::last` offers `before`. What a client says of a page is a `Paging`, and `Gate::read_page` makes a page of it.
 - Values in the memory of a caller's allocator: `LiftIn` makes them there, and `OutOfMemory` says that no room was left.
 - Filters and requests ask before they grow: one that found no room says `OutOfMemory`, and is never a shorter one.
 - Filters in the memory of a caller's allocator: `within` on a path or a relation names it, and `copy_in` takes a filter into another.

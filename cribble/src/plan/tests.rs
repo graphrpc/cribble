@@ -88,7 +88,7 @@ fn plan() -> Plan {
     keys: None,
     order: Order::default(),
     seek: None,
-    take: Take::first(9),
+    take: Take::first(9).into(),
     with: vec![],
   }
 }

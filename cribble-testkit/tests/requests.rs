@@ -14,6 +14,9 @@
 //! case_a_key_of_a_composite: E0277, "Entity` is not satisfied"
 //! case_targets_of_another_entity: E0308
 //! case_targets_from_another_entity: E0271
+//! case_the_first_rows_before_one: E0599, "no method named `before`"
+//! case_the_last_rows_after_one: E0599, "no method named `after`"
+//! case_what_a_client_says_is_no_page: E0277, "Paging<&str>>` is not satisfied"
 //! case_a_use_by_hand: E0451
 //! case_a_use_by_its_fields: E0451
 //! case_every_verdict: E0004
@@ -198,7 +201,7 @@ fn requests() -> Vec<Request<Issue>> {
       .take(Take::first(20).after("a s3cret")),
     Request::by_id(&777),
     Request::by_ids(&[777, 778]),
-    Request::targets(Project::ISSUES, [&project]).take(Take::last(5)),
+    Request::targets(Project::ISSUES, [&project]).take(Take::last(5).before("a s3cret")),
     #[cfg(case_a_sort_on_equal)]
     Request::list().order([Issue::DONE.desc()]),
     #[cfg(case_a_sort_on_a_composite)]
@@ -213,6 +216,12 @@ fn requests() -> Vec<Request<Issue>> {
     Request::list().filter(Project::ID.eq(1)),
     #[cfg(case_a_member_of_the_row_itself)]
     Request::list().with(Issue::TITLE),
+    #[cfg(case_the_first_rows_before_one)]
+    Request::list().take(Take::first(20).before("a s3cret")),
+    #[cfg(case_the_last_rows_after_one)]
+    Request::list().take(Take::last(5).after("a s3cret")),
+    #[cfg(case_what_a_client_says_is_no_page)]
+    Request::list().take(Paging::<&str>::new()),
     #[cfg(case_a_key_of_another_type)]
     Request::by_id(&"777"),
     #[cfg(case_targets_of_another_entity)]
@@ -257,6 +266,24 @@ fn a_request_prints_what_it_asks_and_never_with_what() {
   assert_eq!([keys(&all[3]), keys(&all[4])], [key(0, 1), key(0, 2)]);
   // the rows of a relation are asked for by the member that holds the reference
   assert_eq!([keys(&all[5]), keys(&all[0])], [key(3, 1), None]);
+}
+
+/// What a client sends is a page once a gate has read it.
+#[test]
+fn a_page_goes_one_way_whoever_asks_for_it() {
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let (first, after) = (Some(20), Some(String::from("a s3cret")));
+  let page = Paging::new().with_first(first).with_after(after);
+  let read = gate.read_page(&page).unwrap();
+  assert_eq!((read.is_last(), read.size()), (false, Some(20)));
+  let asked = [Request::<Issue>::list().take(read), requests().remove(2)];
+  let said = asked.map(|r| format!("{r:?}"));
+  let take = "Take { last: false, size: Some(20), token: true }";
+  assert!(said.iter().all(|said| said.contains(take)), "{said:?}");
+  let both = page.with_last(Some(5));
+  let why = gate.read_page(&both).unwrap_err().to_string();
+  assert_eq!(why, "no such page: `first` and `last` go opposite ways");
 }
 
 #[test]

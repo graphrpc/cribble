@@ -129,12 +129,7 @@ fn rows<A: Allocator>(
       gate.settings().page_size().min(most)
     }
   };
-  if size == 0 {
-    // whoever made it so, the service too: an empty answer would hide it
-    let why = PagingRejection::new("it has room for no row");
-    return Err(Rejection::Paging(why));
-  }
-  limits.hold(Limit::PageSize, size as usize)?;
+  limits.hold_page(size)?;
   Ok(named.map_or(size, |named| named.min(size)))
 }
 

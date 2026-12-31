@@ -687,7 +687,7 @@ fn a_request_is_whole_or_out_of_memory() {
   let room = LONG;
   let seats = [1, 2, 1].map(|no| Seat { room, no, shift });
   let keys = [1, 2, 1].map(|no| (LONG, no));
-  let page = Take::first(20).after(LONG.0).before(LONG.0);
+  let page = Take::first(20).after(LONG.0);
   let full = || {
     let sorted = Request::list().order([Issue::ID.asc(), Issue::TITLE.desc()]);
     let sorted = sorted.order([Issue::PROJECT.then(Project::ID).asc()]);
@@ -755,7 +755,7 @@ fn a_request_beside_the_heap_asks_it_for_nothing() {
   let room = LONG;
   let seats = [1, 2, 1].map(|no| Seat { room, no, shift });
   let name = Issue::PROJECT.then(Project::ID);
-  let page = Take::first(20).after(LONG.0).before(LONG.0);
+  let page = Take::last(20).before(LONG.0);
   asks! {
     a: Request::<Issue, _>::list_in(a);
     a: Request::from(Issue::TITLE.within(a).eq(LONG)).order([name.asc()]).with(name).take(page);
@@ -780,10 +780,10 @@ fn a_request_stays_in_the_memory_in_which_it_was_begun() {
   let asked = asked
     .order([Issue::ID.asc()])
     .with(Issue::PROJECT.then(Project::ID))
-    .take(Take::first(20).after(LONG.0).before(LONG.0));
+    .take(Take::first(20).after(LONG.0));
   let copy = asked.clone();
-  // four things were said later, and the copy has these and the two lists of its condition
-  assert!(own.asked() >= before.0 + 10);
+  // three things were said later, and the copy has these and the two lists of its condition
+  assert!(own.asked() >= before.0 + 8);
   assert_eq!(other.asked(), before.1);
   #[cfg(case_two_memories_in_one_request)]
   let _ = asked.filter(one());
@@ -1026,9 +1026,11 @@ fn a_page_that_is_too_long_is_said_before_the_memory() {
   let token = "t".repeat(1 << 10);
   let most = Limit::PageSize.cap();
   let made = Request::<Issue>::list();
-  for take in [Take::first(most + 1), Take::last(most + 1)] {
+  let first = Take::first(most + 1).after(&token);
+  let last = Take::last(most + 1).before(&token);
+  for page in [Take::from(first), last.into()] {
     let copy = made.clone();
-    refused(Limit::PageSize, || copy.take(take.after(&token)));
+    refused(Limit::PageSize, || copy.take(page));
   }
   let fits = format!("{:?}", made.take(Take::first(most)));
   assert!(fits.contains("size: Some(10000)"), "{fits}");
@@ -1193,4 +1195,105 @@ fn too_many_keys_are_counted_where_the_memory_ends() {
     || &seat,
     |each| Request::<Seat>::by_rows(each),
   );
+}
+
+/// It shows that it was here, and hides nothing.
+struct Named;
+
+impl Seal for Named {
+  fn hides(&self) -> bool {
+    false
+  }
+
+  fn overhead(&self) -> usize {
+    4
+  }
+
+  fn seal(&self, _: &[u8], token: &mut [u8], len: usize) -> Result<usize, SealError> {
+    token[len..][..4].copy_from_slice(b"seal");
+    Ok(len + 4)
+  }
+
+  fn open(&self, _: &[u8], token: &mut [u8]) -> Result<usize, SealError> {
+    token
+      .strip_suffix(b"seal")
+      .map(<[u8]>::len)
+      .ok_or(SealError)
+  }
+}
+
+/// An order, the token of a row, the place that a token names and what lies beyond it: all of it is
+/// in the caller's memory, and what is wrong with a token is said before that ends.
+#[test]
+fn a_page_token_beside_the_heap_asks_it_for_nothing() {
+  use cribble::plan::{Form, Order, Reach};
+  use packvec::BytesMut;
+  // it ends in zeros, and has too many bytes to lie in an operand
+  let weight = NumberBuf::parse(&format!("1{:080}.000", 0), 99).unwrap();
+  let number = |n| Some(ValueRef::Number(Number::int(n)));
+  let row = [
+    number(5),
+    Some(ValueRef::Text(LONG.0)),
+    Some(ValueRef::Number(weight.as_number())),
+    number(7),
+  ];
+  let of = Meta::of::<Issue>();
+  let by = [
+    Issue::PROJECT.then(Project::ID).desc().raw(),
+    Issue::TITLE.asc().raw(),
+    Issue::WEIGHT.asc().raw(),
+  ];
+  fn form<'a, A: Allocator>(order: &'a Order<A>, links: &'a [Reach]) -> Form<'a, A> {
+    Form::new(Meta::of::<Issue>(), order, links, 1 << 10)
+  }
+  fn page<A: Allocator + Clone + Debug>(
+    by: [RawSortKey; 3],
+    row: [Option<ValueRef<'_>>; 4],
+    a: A,
+  ) -> Result<impl Debug, Rejection> {
+    let mut links = Vec::new_in(a);
+    let of = Meta::of::<Issue>();
+    let order = Order::resolve(of, by, NullOrder::Smallest, &mut links)?;
+    let sealed = form(&order, &links).with_seal(&Named, LONG.0.as_bytes());
+    let token = sealed.write(row)?;
+    let seek = order.after(sealed.read(&token)?)?;
+    let before = order.before(sealed.read(&token)?)?;
+    Ok((token, seek, before))
+  }
+  let said = format!("{:?}", page(by, row, Global));
+  assert!(
+    said.starts_with("Ok(") && said.contains("Position(4 values)"),
+    "{said}"
+  );
+  let asked = whole_or_out_of_memory(|memory| {
+    let there = beside(|| page(by, row, memory));
+    assert!(memory.refused() > 0 || there == said, "{there}, and {said}");
+    there
+  });
+  assert!(asked > 9, "{asked}");
+
+  let mut links = Vec::new();
+  let order = Order::resolve(of, by, NullOrder::Smallest, &mut links).unwrap();
+  let token = form(&order, &links).write(row).unwrap();
+  let read = |memory: &Metered, token: &str| {
+    let said = Heap::metered(memory, || form(&order, &links).read(token).map(drop));
+    format!("{said:?}")
+  };
+  // a fault in it waits for no more room than its own bytes have
+  let (own, cut) = (Metered::granting_all(), &token[..token.len() - 4]);
+  let bytes = Heap::metered(&own, || BytesMut::try_zeroed_in(cut.len() * 3 / 4, Global));
+  assert!(bytes.is_ok() && own.asked() > 0);
+  let small = Metered::granting(own.asked());
+  assert_eq!(read(&small, cut), "Err(Token(Cut))");
+  assert_eq!(small.refused(), 0);
+  let small = Metered::granting(own.asked());
+  assert_eq!(read(&small, &token), "Err(OutOfMemory)");
+  // behind the fingerprint, a null and a text that claims to have four gigabytes
+  let (none, claims) = (Metered::granting(0), format!("{}AAX_____Dw", &token[..12]));
+  assert_eq!(read(&none, &claims), "Err(Token(Cut))");
+  // one that is too long, or no token at all, is not even unpacked
+  let long = "A".repeat((1 << 10) + 1);
+  assert!(read(&none, &long).contains("which: Token, most: 1024"));
+  assert_eq!(read(&none, &long[..1021]), "Err(Token(Text))");
+  assert_eq!(none.asked(), 0);
 }
