@@ -21,7 +21,7 @@ fn holds(column: &str, word: &str) -> String {
 /// Each letter as it lies in databases. A line that changes here is a break.
 #[test]
 fn names_are_frozen() {
-  let long = "a_column_with_a_name_of_thirty";
+  let long = "a_column_of_twenty_nine_bytes";
   for (column, word, whole) in [
     ("seen", "unix-ms", "cribble seen unix-ms"),
     ("taken at", "unix-ms", "cribble taken_at~0ae054bd unix-ms"),
@@ -31,12 +31,12 @@ fn names_are_frozen() {
     (
       long,
       "decimal(1292913983,65535)",
-      "cribble a_column_with_a_name_of_thirty decimal(1292913983,65535)",
+      "cribble a_column_of_twenty_nine_bytes decimal(1292913983,65535)",
     ),
     (
-      "a_column_with_a_name_of_thirty1",
+      "a_column_of_twenty_nine_bytes1",
       "decimal(1292913983,65535)",
-      "cribble a_column_with_a_name_~8d7cb262 decimal(1292913983,65535)",
+      "cribble a_column_of_twenty_n~fa033d93 decimal(1292913983,65535)",
     ),
   ] {
     assert_eq!(name(column, word), whole);
@@ -83,11 +83,12 @@ fn names() {
   assert!(seen.len() > 200_000, "{}", seen.len());
 }
 
-/// In whatever form, a name ends below the limit and shows 21 letters of a column's.
+/// In whatever form, a name shows a plain column whole or has 63 bytes. 29 letters are always shown,
+/// and at least 20 of a longer one.
 #[test]
 fn each_word_leaves_room() {
-  let (most, scale, column) = (u32::MAX, u16::MAX, "x".repeat(100));
-  for storage in [
+  let (most, scale) = (u32::MAX, u16::MAX);
+  let storages = [
     Storage::Bool,
     Storage::I64,
     Storage::F64,
@@ -102,11 +103,20 @@ fn each_word_leaves_room() {
     Storage::UnixMs,
     Storage::UnixUs,
     Storage::UnixNs,
-  ] {
-    let name = CheckName::new(&column, storage).to_string();
-    assert_eq!(name.len(), 63);
-    assert!(name.starts_with("cribble xxxxxxxxxxxxxxxxxxxxx"), "{name}");
-  }
+  ];
+  // no word has a q
+  let least = |letters| {
+    let column = "q".repeat(letters);
+    let shown = storages.map(|storage| {
+      let name = CheckName::new(&column, storage).to_string();
+      let (len, shown) = (name.len(), name.matches('q').count());
+      assert!(len == 63 || len < 63 && shown == letters, "{name}");
+      shown
+    });
+    shown.into_iter().min().unwrap()
+  };
+  assert_eq!([29, 30, 100].map(least), [29, 20, 20]);
+  assert_eq!([SHOWN, SHOWN - HASH], [29, 20]);
 }
 
 /// The same for the conditions: they were written down by hand, not printed.
