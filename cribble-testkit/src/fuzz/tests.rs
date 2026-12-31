@@ -99,6 +99,9 @@ fn token_fuzz_laws_hold_over_fixed_seeds() {
     b"\x02\x80\x00\x00\x00\x00\x00\x00\x00",
     b"\x03\x01\x02\x00\x0a",
     b"\x04\x05\xff\xff\xff\xff\x0f",
+    &[
+      241, 2, 2, 9, 0, 0, 0, 0, 2, 9, 0, 3, 10, 9, 0, 254, 255, 26, 26, 229, 63, 1, 255,
+    ],
   ] {
     token(raw);
   }

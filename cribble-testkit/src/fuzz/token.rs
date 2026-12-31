@@ -183,7 +183,7 @@ fn b64_decode(text: &str) -> Option<Vec<u8>> {
 enum KeySpec {
   Bool { nullable: bool },
   Float { nullable: bool },
-  Number { nullable: bool },
+  Number { nullable: bool, max_bytes: usize },
   Time { nullable: bool },
   Text { nullable: bool },
   Bytes { nullable: bool },
@@ -317,7 +317,7 @@ fn oracle_decode_body(
     let (expected_tag, nullable) = match spec {
       KeySpec::Bool { nullable } => (1, nullable),
       KeySpec::Float { nullable } => (2, nullable),
-      KeySpec::Number { nullable } => (3, nullable),
+      KeySpec::Number { nullable, .. } => (3, nullable),
       KeySpec::Time { nullable } => (4, nullable),
       KeySpec::Text { nullable } => (5, nullable),
       KeySpec::Bytes { nullable } => (6, nullable),
@@ -357,14 +357,15 @@ fn oracle_decode_body(
         }
         ParsedVal::Float(f)
       }
-      KeySpec::Number { .. } => {
+      KeySpec::Number { max_bytes, .. } => {
         let scale = u16::try_from(leb(&mut rest)?).ok()?;
         let len = leb(&mut rest)? as usize;
         let be = take(&mut rest, len)?;
         if !canonical_twos(be) || (scale > 0 && be_is_divisible_by_10(be)) {
           return None;
         }
-        if len > limits.get(Limit::NumberBytes) as usize
+        if len > max_bytes
+          || len > limits.get(Limit::NumberBytes) as usize
           || len > limits.get(Limit::OperandBytes) as usize
         {
           return None;
@@ -569,7 +570,10 @@ pub fn token(data: &[u8]) {
       &[
         KeySpec::Bool { nullable: false },
         KeySpec::Bool { nullable: true },
-        KeySpec::Number { nullable: false },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
       ],
       |vals| {
         let mut r = TokenRow::sample();
@@ -594,7 +598,10 @@ pub fn token(data: &[u8]) {
       &[
         KeySpec::Float { nullable: false },
         KeySpec::Float { nullable: true },
-        KeySpec::Number { nullable: false },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
       ],
       |vals| {
         let mut r = TokenRow::sample();
@@ -617,9 +624,18 @@ pub fn token(data: &[u8]) {
     2 => check_order(
       vec![TokenRow::DEC.asc(), TokenRow::OPT_DEC.desc()],
       &[
-        KeySpec::Number { nullable: false },
-        KeySpec::Number { nullable: true },
-        KeySpec::Number { nullable: false },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
+        KeySpec::Number {
+          nullable: true,
+          max_bytes: 8,
+        },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
       ],
       |vals| {
         let mut r = TokenRow::sample();
@@ -644,7 +660,10 @@ pub fn token(data: &[u8]) {
       &[
         KeySpec::Time { nullable: false },
         KeySpec::Time { nullable: true },
-        KeySpec::Number { nullable: false },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
       ],
       |vals| {
         let mut r = TokenRow::sample();
@@ -669,7 +688,10 @@ pub fn token(data: &[u8]) {
       &[
         KeySpec::Text { nullable: false },
         KeySpec::Text { nullable: true },
-        KeySpec::Number { nullable: false },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
       ],
       |vals| {
         let mut r = TokenRow::sample();
@@ -694,7 +716,10 @@ pub fn token(data: &[u8]) {
       &[
         KeySpec::Bytes { nullable: false },
         KeySpec::Bytes { nullable: true },
-        KeySpec::Number { nullable: false },
+        KeySpec::Number {
+          nullable: false,
+          max_bytes: 8,
+        },
       ],
       |vals| {
         let mut r = TokenRow::sample();
