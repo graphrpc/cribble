@@ -21,6 +21,8 @@ mod judge;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use judge::{inside, leaves, member, step};
+
 /// The mappings of a service, before they are held against one another. [`Tables::builder`] makes it.
 pub struct Builder<D, A: Allocator = Global> {
   dialect: D,
@@ -330,6 +332,11 @@ impl<A: Allocator> Set<A> {
   /// Where it lies.
   pub fn allocator(&self) -> &A {
     self.tables.allocator()
+  }
+
+  /// The database that it is for.
+  pub const fn engine(&self) -> Engine {
+    self.engine
   }
 
   /// Every mapping, in the order in which they were added.

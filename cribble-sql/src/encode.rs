@@ -1,4 +1,4 @@
-use crate::{Dialect, Encoded, Misfit, Name, TableName, Tables, tables::Set, words::join};
+use crate::{Dialect, Encoded, Misfit, Name, TableName, Tables, tables::Set, words::whole};
 use core::fmt;
 use cribble::{
   Borrows, Entity, FieldPath, List, Meta, Path, Shape, Steps, Unstorable, ValueRef, path::Stored,
@@ -137,13 +137,10 @@ impl<A: Allocator + Clone> Set<A> {
     at: Steps,
     value: Given<'v>,
   ) -> Result<Encoded<'v, A>, EncodeError> {
-    let no = |reason| {
-      let whole = list.and_then(|list| join(list, at)).unwrap_or(at);
-      EncodeError {
-        table,
-        member: FieldPath::new(of, whole),
-        reason,
-      }
+    let no = |reason| EncodeError {
+      table,
+      member: FieldPath::new(of, whole(list, at)),
+      reason,
     };
     let mapped = self.table(table, of).ok_or(no(EncodeReason::NoTable))?;
     let among = match list {

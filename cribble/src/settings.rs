@@ -1,5 +1,6 @@
 //! What a service sets once.
 use crate::Limits;
+use cribble_model::NullPlace;
 use vitrina::View;
 
 #[cfg(test)]
@@ -26,6 +27,20 @@ pub enum NullOrder {
   /// never null in a row of its own. Of such a one the key alone can say it, and so the service does,
   /// for what its clients sort by too: `Issue::PROJECT.then(Project::NAME).asc().nulls_last()`.
   Explicit,
+}
+
+impl NullOrder {
+  /// Where nulls stand in an order that rises, and in one that falls. `None`: each key says it.
+  #[doc(hidden)]
+  pub const fn places(self) -> Option<[NullPlace; 2]> {
+    match self {
+      Self::Smallest => Some([NullPlace::First, NullPlace::Last]),
+      Self::Largest => Some([NullPlace::Last, NullPlace::First]),
+      Self::First => Some([NullPlace::First; 2]),
+      Self::Last => Some([NullPlace::Last; 2]),
+      Self::Explicit => None,
+    }
+  }
 }
 
 /// What a service sets once, for its gate and for its wanted schema.

@@ -8,7 +8,7 @@ use crate::{
   fault::{DisagreeFault, GuardedFault, SameCheckFault, SameColumnFault, SameTableFault},
   sqlite::constraint::{hash, is_level},
   tables::{Column, Label, ListTable, Role, Span},
-  words::join,
+  words::whole,
 };
 use cribble::{Steps, plan::Room};
 use std::{alloc::Allocator, vec::Vec};
@@ -134,10 +134,11 @@ impl<A: Allocator + Clone> Judge<'_, A> {
           && one.form.storage() == other.form.storage()
           && (one.nullable == other.nullable || may_be_null)
           && (!are_tables
-            || (one.checked, one.values_checked) == (other.checked, other.values_checked));
+            || (one.checked, one.values_checked) == (other.checked, other.values_checked)
+              && (!one.values_checked || one.form.is_checked_like(&other.form)));
         if !is_right {
-          let here = self.place(list.of, whole(Some(list.at), one));
-          let there = self.place(n, whole(at, other));
+          let here = self.place(list.of, way(Some(list.at), one));
+          let there = self.place(n, way(at, other));
           let is_told = |f: &Fault| matches!(f, Fault::Disagree(f) if f.place() == here);
           // a word that one side owes is told by itself, and may be all that parts them
           let is_owed = |n: u32, place| {
@@ -194,10 +195,10 @@ impl<A: Allocator + Clone> Judge<'_, A> {
     for (a, b, what) in alike {
       let columns = self.set.columns(among);
       let (one, other) = (&columns[b], &columns[a]);
-      let place = self.place(n, whole(list, one));
+      let place = self.place(n, way(list, one));
       // a part of the key is known by its own name, and the first says of which table it is told
       let list = list.filter(|_| !other.role.is_parent());
-      let other = self.field(n, whole(list, other));
+      let other = self.field(n, way(list, other));
       let fault = match what {
         Word::Column => Fault::SameColumn(SameColumnFault::new(place, other)),
         _ => Fault::SameCheck(SameCheckFault::new(place, other)),
@@ -209,10 +210,9 @@ impl<A: Allocator + Clone> Judge<'_, A> {
 }
 
 /// The way from the entity to what a column holds, or to the collection if no element has it.
-fn whole(list: Option<Steps>, column: &Column) -> Steps {
+fn way(list: Option<Steps>, column: &Column) -> Steps {
   match (list, column.role) {
     (Some(list), Role::Parent | Role::Position) => list,
-    (Some(list), _) => join(list, column.at).unwrap_or(list),
-    (None, _) => column.at,
+    _ => whole(list, column.at),
   }
 }

@@ -108,6 +108,12 @@ pub(crate) fn join(a: Steps, b: Steps) -> Option<Steps> {
   (a.len() + b.len() <= MAX_STEPS).then(|| a.then(b))
 }
 
+/// The way from the entity to a member, through the collection in whose elements it is. One of more
+/// than eight steps ends at the collection: it is for telling, and nothing is looked up by it.
+pub(crate) fn whole(list: Option<Steps>, at: Steps) -> Steps {
+  list.map_or(at, |list| join(list, at).unwrap_or(list))
+}
+
 /// Each way with which this one begins, the shortest first, and itself last.
 pub(crate) fn begins(at: Steps) -> impl Iterator<Item = Steps> {
   (0..at.len()).scan(Steps::NONE, move |way, i| {

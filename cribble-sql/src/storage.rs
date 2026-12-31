@@ -280,7 +280,7 @@ impl fmt::Display for BadStorage {
 impl core::error::Error for BadStorage {}
 
 /// A count in its one spelling: no sign, and no zero in front.
-fn count<T: FromStr>(digits: &str) -> Option<T> {
+pub(crate) fn count<T: FromStr>(digits: &str) -> Option<T> {
   let plain = digits == "0" || !digits.starts_with(['0', '+']);
   plain.then(|| digits.parse().ok()).flatten()
 }

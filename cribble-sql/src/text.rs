@@ -1,10 +1,35 @@
-use core::fmt;
+use core::fmt::{self, Write as _};
 use cribble::OutOfMemory;
 use packvec::Utf8BytesMut;
 use std::alloc::{Allocator, Global};
 
 #[cfg(test)]
 mod tests;
+
+/// Whether it can stand in a plain name.
+pub(crate) const fn is_letter(c: char) -> bool {
+  c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Whether a name is plain: letters, digits and `_` of ASCII, and no digit first.
+pub(crate) fn is_plain(name: &str) -> bool {
+  let begins = name.starts_with(|c: char| is_letter(c) && !c.is_ascii_digit());
+  begins && name.chars().all(is_letter)
+}
+
+/// A name in quotes, as SQL and a schema have it: each quote in it stands twice.
+pub(crate) struct Quoted<'a>(pub(crate) &'a str);
+
+impl fmt::Display for Quoted<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_char('"')?;
+    for (i, part) in self.0.split('"').enumerate() {
+      f.write_str(if i > 0 { "\"\"" } else { "" })?;
+      f.write_str(part)?
+    }
+    f.write_char('"')
+  }
+}
 
 /// A text that grows in the memory of `A`. Where that had no room for a part of it, it holds that
 /// word in its place, and nothing can be read from it: a statement that was cut could be a wider

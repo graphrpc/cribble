@@ -1,6 +1,10 @@
 use super::*;
 use crate::{Elements, Fault, Index, Name, Sqlite, samples::*};
-use cribble::{FieldPath, Filter, Guarded, Item, Path, path::Stored};
+use cribble::{
+  FieldPath, Filter, Guarded, Item, Path,
+  input::{Nulls, Presence},
+  path::Stored,
+};
 use cribble_testkit::memory::whole_or_out_of_memory;
 use std::{
   collections::BTreeSet,
@@ -9,16 +13,10 @@ use std::{
   string::{String, ToString},
 };
 
-const PROJECTS: Name<Project> = Name::new("project");
 const OLD_PROJECTS: Name<Project> = Name::new("old_project");
-const ISSUES: Name<Issue> = Name::new("issue");
 const OPEN: Name<Issue> = Name::new("open_issue");
-const COMMENTS: Name<Comment> = Name::new("comment");
-const PLANS: Name<Plan> = Name::new("plan");
 const OLD_PLANS: Name<Plan> = Name::new("old_plan");
-const BOARDS: Name<Board> = Name::new("board");
 const OLD_BOARDS: Name<Board> = Name::new("old_board");
-const LOG: Name<HTTPLogLine> = Name::new("http_log_line");
 const NESTS: Name<Nest> = Name::new("nest");
 const METERS: Name<Meter> = Name::new("meter");
 const ALBUMS: Name<Album> = Name::new("album");
@@ -29,25 +27,6 @@ fn bare() -> Builder<Sqlite> {
 
 fn builder() -> Builder<Sqlite> {
   bare().with_instants(Storage::UnixMs)
-}
-
-/// How an issue's two nulls are told that no column shows.
-fn told<A: Allocator + Clone>(table: Table<Issue, A>) -> Table<Issue, A> {
-  table
-    .presence(Issue::PHONES, "has_phones")
-    .null_when_empty(Issue::HOME)
-}
-
-/// Every table to which the others lead.
-fn all<A: Allocator + Clone>(alloc: A) -> Builder<Sqlite, A> {
-  Tables::builder_in(Sqlite, alloc.clone())
-    .with_instants(Storage::UnixMs)
-    .with(Table::new_in(PROJECTS, alloc.clone()))
-    .with(told(Table::new_in(ISSUES, alloc.clone())))
-    .with(Table::new_in(COMMENTS, alloc.clone()))
-    .with(Table::new_in(PLANS, alloc.clone()))
-    .with(Table::new_in(BOARDS, alloc.clone()))
-    .with(Table::new_in(LOG, alloc))
 }
 
 /// A project, an issue, a plan and a board from which nothing leads.
@@ -286,6 +265,25 @@ fn one_set_for_each_fault() {
     builder().with(projects().stored(Project::COLOUR, Storage::I64)),
     builder().with(projects().stored(Project::COLOUR, Storage::Text)),
     "project: Project.colour cannot be stored as `i64`: an enum says itself how it is stored",
+  );
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Coin {
+    #[cribble(key)]
+    id: i64,
+    side: Torn,
+  }
+  let coins = || Table::new(Name::<Coin>::new("coin"));
+  one(
+    bare().with(coins()),
+    bare().with(coins().lacks(Coin::SIDE)),
+    "coin: Coin.side has no form: its codec says of its values what does not go together",
+  );
+  one(
+    bare().with(coins().stored(Coin::SIDE, Storage::I64)),
+    bare().with(coins().lacks(Coin::SIDE)),
+    "coin: Coin.side cannot be stored as `i64`: its codec says of its values what does not go \
+     together",
   );
 
   // NoPresence
@@ -597,13 +595,13 @@ fn one_set_for_each_fault() {
      32,767 columns, the most that any build of SQLite takes: `lacks` ends it",
   );
 
-  // Unenforceable, LongIndex
+  // Unenforceable, LongIndex, Unsortable
   let both = |projects, plans| builder().with::<Project>(projects).with::<Plan>(plans);
   let refused = |project: &str, relation: &str| {
     format!(
       "{project}: {relation}: a FOREIGN KEY is a reference that this table or one of its \
-       collections holds, to the key or a `unique` of a table in the same part of the database: if \
-       another table holds it, say it there"
+       collections holds, to the key or a `unique` of a table in the same part of the database, \
+       with each column once: if another table holds it, say it there"
     )
   };
   let from = || Table::new(PROJECTS).lacks(Project::ISSUES);
@@ -653,7 +651,7 @@ fn one_set_for_each_fault() {
     &refused("issue", "Issue.plan"),
   );
   let index = |pins| (1..pins).fold(Index::on(Plan::ID), |index, _| index.and(Plan::ID));
-  let long = "plan: an index pins at most eight members, and sorts by at most eight keys";
+  let long = "plan: an index pins at most eight members, and sorts by at most eight keys, or 256 with those that the entity's key adds";
   one(
     bare().with(plans().index(index(9))),
     bare().with(plans().index(index(8))),
@@ -664,6 +662,29 @@ fn one_set_for_each_fault() {
     bare().with(plans().index(index(9))),
     bare().with(plans().index(index(8))),
     long,
+  );
+  let refused = |member| {
+    format!(
+      "{member}: an index cannot go by this key, which no query may have either, such as one with a \
+       client's null: `asc` or `desc`, and `nulls_first` or `nulls_last`, say all that it needs"
+    )
+  };
+  let sent = |way| Plan::ID.desc().sorted(way, Presence::Absent);
+  let index = |way| Index::on(Plan::PROJECT_ID).by([sent(way)]);
+  one(
+    bare().with(plans().index(index(Presence::Null))),
+    bare().with(plans().index(index(Presence::Absent))),
+    &refused("plan: Plan.id"),
+  );
+  let nets = |key| {
+    let knots = knots().index(Index::on(Knot::N).by([key]));
+    bare().with(Table::new(NETS).elements(KNOTS, knots))
+  };
+  let last = Presence::Value(Nulls::Last);
+  one(
+    nets(Knot::A.asc().sorted(Presence::Absent, last)),
+    nets(Knot::A.asc().nulls_last()),
+    &refused("net: Net.core.knots.a"),
   );
 }
 
@@ -1653,6 +1674,104 @@ struct Slip {
   place: Option<i64>,
   text: Option<String>,
   title: String,
+}
+
+/// A member of an element can lie deeper than a way from the entity goes, and is told as the
+/// collection.
+#[test]
+fn deep_in_an_element() {
+  let nets = |knots| lines(bare().with(Table::new(NETS).elements(KNOTS, knots)));
+  let deep = inner(7).then(Knot::A);
+  let index = Index::on(deep);
+  assert!(nets(knots().index(index)).contains("inner_inner_inner_inner_inner_inner_inner_a"));
+  assert_eq!(
+    nets(Elements::new()),
+    "net: Net.core.knots is in itself, or has more than 32,767 columns, the most that any build of SQLite \
+     takes: `lacks` ends it"
+  );
+  assert_eq!(
+    nets(knots().lacks(deep).index(index)),
+    "net: Net.core.knots is lacked by this table, and `index` names it"
+  );
+  let end = inner(6).then(Knot::END).steps();
+  let end = inside(Meta::of::<Net>(), Some(KNOTS.steps()), end);
+  assert_eq!(end.map(Meta::name), Some("End"));
+  // a table that is like this one has the fault from there, unless it says the word itself
+  let text = |knots: Elements<Knot>| knots.stored(deep, Storage::Text);
+  let nets = || Table::new(NETS).elements(KNOTS, text(knots()));
+  let copy = || Table::new(Name::new("old_net")).like(NETS);
+  let told = "Net.core.knots cannot be stored as `text`: that form is for other values";
+  assert_eq!(
+    lines(bare().with(nets()).with(copy())),
+    format!("net: {told}")
+  );
+  let copy = copy().elements(KNOTS, text(Elements::new()));
+  assert_eq!(
+    lines(bare().with(nets()).with(copy)),
+    format!("net: {told}\nold_net: {told}")
+  );
+}
+
+/// A composite that ends the key at a ninth step is a part of it all the same.
+#[test]
+fn deep_in_a_key() {
+  macro_rules! each_in_the_next {
+    ($($Outer:ident $Inner:ident)*) => {$(
+      #[derive(Clone, cribble::Composite)]
+      #[cribble(ops = ordered)]
+      struct $Outer {
+        k: $Inner,
+      }
+    )*};
+  }
+  each_in_the_next!(A i64 B A C B D C E D F E G F H G);
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Doll {
+    #[cribble(key)]
+    k: H,
+  }
+  let way = Doll::K.then(H::K).then(G::K).then(F::K);
+  let end = way.then(E::K).then(D::K).then(C::K).then(B::K);
+  let dolls = Table::new(Name::<Doll>::new("doll"));
+  assert_eq!(
+    lines(bare().with(dolls.lacks(end))),
+    "doll: Doll.k.k.k.k.k.k.k.k: no table lacks its key, nor that of a collection its element"
+  );
+}
+
+/// An order has 256 keys at most, with those that the entity's key adds.
+#[test]
+fn a_long_order() {
+  macro_rules! four_times {
+    ($($Four:ident $One:ident)*) => {$(
+      #[derive(Clone, cribble::Composite)]
+      #[cribble(ops = ordered)]
+      struct $Four {
+        a: $One,
+        b: $One,
+        c: $One,
+        d: $One,
+      }
+    )*};
+  }
+  four_times!(Four i64 Sixteen Four SixtyFour Sixteen Many SixtyFour);
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Ruler {
+    #[cribble(key)]
+    marks: Many,
+    no: i64,
+    at: i64,
+  }
+  let rulers = |index| lines(bare().with(Table::new(Name::<Ruler>::new("ruler")).index(index)));
+  let by_no = Index::on(Ruler::NO);
+  assert!(!rulers(by_no).contains("ruler: "));
+  assert_eq!(
+    rulers(by_no.by([Ruler::AT.asc()])),
+    "ruler: an index pins at most eight members, and sorts by at most eight keys, or 256 with those \
+     that the entity's key adds"
+  );
 }
 
 /// The elements of a collection may be the rows of an entity's own table, if both say the same of it.

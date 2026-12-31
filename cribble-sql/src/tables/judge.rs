@@ -11,7 +11,7 @@ use crate::{
   form::{Form, SetWide, Text, is_checked},
   index::RawIndex,
   table::RawTable,
-  words::{Said, Words, begins, join, order},
+  words::{Said, Words, begins, join, order, whole},
 };
 use core::{
   cell::Cell,
@@ -24,7 +24,7 @@ use cribble::{
   plan::{Reach, Room},
 };
 use cribble_model::{is_name, snake_chars};
-use std::alloc::Allocator;
+use std::{alloc::Allocator, vec::Vec};
 
 mod across;
 mod names;
@@ -148,10 +148,9 @@ impl<A: Allocator> Walk<'_, A> {
     has(self.own.as_ref(), self.like.as_ref(), at)
   }
 
-  /// The way from the entity. One that has more than eight steps ends at the collection.
+  /// The way from the entity.
   fn whole(&self, at: Steps) -> Steps {
-    let list = self.list.unwrap_or(Steps::NONE);
-    join(list, at).unwrap_or(list)
+    whole(self.list, at)
   }
 }
 
@@ -184,7 +183,7 @@ impl fmt::Display for Belongs {
   }
 }
 
-fn step(of: &'static Meta, hop: Hop) -> Option<&'static MemberMeta> {
+pub(crate) fn step(of: &'static Meta, hop: Hop) -> Option<&'static MemberMeta> {
   let Hop::Member(n) = hop else {
     return None;
   };
@@ -192,7 +191,7 @@ fn step(of: &'static Meta, hop: Hop) -> Option<&'static MemberMeta> {
 }
 
 /// The member at the end of a way, through composites and through the elements of a collection.
-fn member(of: &'static Meta, at: Steps) -> Option<&'static MemberMeta> {
+pub(crate) fn member(of: &'static Meta, at: Steps) -> Option<&'static MemberMeta> {
   let mut here = (Some(of), None);
   for hop in at.iter() {
     let m = step(here.0?, hop)?;
@@ -201,30 +200,49 @@ fn member(of: &'static Meta, at: Steps) -> Option<&'static MemberMeta> {
   here.1
 }
 
+/// What is in a member, if that is a composite, or in an element of the collection where the member
+/// is one's. Without a step it is the entity itself, or all of the element.
+///
+/// The way from the entity can have more than eight steps, so it is gone in two.
+pub(crate) fn inside(of: &'static Meta, list: Option<Steps>, at: Steps) -> Option<&'static Meta> {
+  let from = match list {
+    Some(list) => member(of, list)?.inside()?,
+    None => of,
+  };
+  if at.is_empty() {
+    return Some(from);
+  }
+  member(from, at)?.inside()
+}
+
 /// Goes through what a value consists of in a table: itself, or what is in it if it is a composite.
-/// A derived member is no part of it.
-fn leaves(inside: Option<&'static Meta>, at: Steps, f: &mut dyn FnMut(Steps) -> Done) -> Done {
+/// A derived member is no part of it. One that lies deeper than a path goes has no column: of its
+/// composite no more is known than the way there.
+pub(crate) fn leaves(
+  inside: Option<&'static Meta>,
+  at: Steps,
+  f: &mut dyn FnMut(Steps) -> Done,
+) -> Done {
   let Some(of) = inside else {
     return f(at);
   };
   for (n, m) in (0..).zip(of.members()) {
-    let next = join(at, Steps::one(Hop::Member(n)));
-    if let Some(next) = next
-      && m.derived().is_empty()
-    {
-      leaves(m.inside(), next, f)?
+    if !m.derived().is_empty() {
+      continue;
     }
+    let Some(next) = join(at, Steps::one(Hop::Member(n))) else {
+      return f(at);
+    };
+    leaves(m.inside(), next, f)?
   }
   Ok(())
 }
 
-/// The same for a set of members, each by its way from the type.
+/// The same for a set of members, each by its way from the type. What two of them have comes twice.
 fn leaves_of(of: &'static Meta, set: &[Steps], f: &mut dyn FnMut(Steps) -> Done) -> Done {
-  for at in set {
-    let inside = member(of, *at).and_then(MemberMeta::inside);
-    leaves(inside, *at, f)?
-  }
-  Ok(())
+  set
+    .iter()
+    .try_for_each(|at| leaves(inside(of, None, *at), *at, f))
 }
 
 impl<'s, A: Allocator + Clone> Judge<'s, A> {
@@ -313,7 +331,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     let (table, at) = (self.table(n), member.at());
     let is_said = |list: Steps, words: &Words<A>| {
       let mut all = words.iter();
-      all.any(|(way, said)| join(list, way) == Some(at) && is_it(said.word()))
+      all.any(|(way, said)| whole(Some(list), way) == at && is_it(said.word()))
     };
     let mut lists = (table.elements().iter()).filter(|(list, _)| at.starts_with(list));
     let in_a_list = |(list, own): &(Steps, RawElements<A>)| {
@@ -658,10 +676,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       (_, 0) => Label::Stated("value"),
       (_, 1) => Label::Stated(m.name()),
       _ => {
-        let of = match walk.list {
-          Some(list) => member(walk.of, list).and_then(MemberMeta::inside),
-          None => Some(walk.of),
-        };
+        let of = inside(walk.of, walk.list, Steps::NONE);
         self.make(Joined(of.unwrap_or(walk.of), at))?
       }
     };
@@ -778,15 +793,20 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     let of = self.table(n).of();
     let own = own.and_then(RawElements::parent);
     let said = own.or_else(|| there.and_then(RawElements::parent));
-    let mut parts = 0;
-    leaves_of(of, of.key(), &mut |leaf| {
-      let name = match said.and_then(|names| names.get(parts)) {
+    // a key can name a member beside what is in it
+    let mut key = Vec::new_in(self.alloc());
+    leaves_of(of, of.key(), &mut |leaf| match key.contains(&leaf) {
+      true => Ok(()),
+      false => key.give(leaf),
+    })?;
+    let parts = key.len();
+    for (n, leaf) in key.into_iter().enumerate() {
+      let name = match said.and_then(|names| names.get(n)) {
         Some(name) => Label::Stated(name),
         None => self.make(Belongs(of, leaf))?,
       };
-      parts += 1;
       let Some(key) = self.set.column(row, leaf).copied() else {
-        return Ok(());
+        continue;
       };
       self.set.columns.give(Column {
         role: Role::Parent,
@@ -794,8 +814,8 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
         nullable: false,
         values_checked: false,
         ..key
-      })
-    })?;
+      })?
+    }
     if let Some(names) = own.map(<[_]>::len).filter(|names| *names != parts) {
       let count = |n| u32::try_from(n).unwrap_or(u32::MAX);
       let fault = ParentFault::new(self.place(n, at), count(names), count(parts));
@@ -813,7 +833,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       let nullable = |leaf: Steps| columns.iter().any(|c| c.at == leaf && c.nullable);
       leaves(m.inside(), Steps::NONE, &mut |leaf| {
         if null.is_none() && nullable(leaf) {
-          null = Some(join(at, leaf).unwrap_or(at))
+          null = Some(whole(Some(at), leaf))
         }
         Ok(())
       })?

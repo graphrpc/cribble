@@ -201,8 +201,11 @@ pub enum Fault {
   Endless(Place),
   /// A `FOREIGN KEY` is wanted where none can stand.
   Unenforceable(Place),
-  /// An index pins more than eight members, or sorts by more than eight keys.
+  /// An index pins more than eight members, or sorts by more than eight keys, or by more than 256
+  /// with those that the entity's key adds.
   LongIndex(Place),
+  /// An index has a key in its order that no query may have either, such as one with a client's null.
+  Unsortable(Place),
   /// No memory was left to judge the set. There may be more that is wrong with it.
   OutOfMemory,
 }
@@ -229,7 +232,7 @@ impl fmt::Display for Fault {
             f.write_str("does not say which numbers it holds: `stored` says how they lie")
           }
           (Some(form), why) => write!(f, "cannot be stored as `{form}`: {why}"),
-          (None, why) => why.fmt(f),
+          (None, why) => write!(f, "has no form: {why}"),
         }
       }
       Self::NoPresence(place) => write!(
@@ -360,12 +363,18 @@ impl fmt::Display for Fault {
       Self::Unenforceable(place) => write!(
         f,
         "{place}: a FOREIGN KEY is a reference that this table or one of its collections holds, to \
-         the key or a `unique` of a table in the same part of the database: if another table holds \
-         it, say it there"
+         the key or a `unique` of a table in the same part of the database, with each column once: \
+         if another table holds it, say it there"
       ),
       Self::LongIndex(place) => write!(
         f,
-        "{place}: an index pins at most eight members, and sorts by at most eight keys"
+        "{place}: an index pins at most eight members, and sorts by at most eight keys, or 256 with \
+         those that the entity's key adds"
+      ),
+      Self::Unsortable(place) => write!(
+        f,
+        "{place}: an index cannot go by this key, which no query may have either, such as one with a \
+         client's null: `asc` or `desc`, and `nulls_first` or `nulls_last`, say all that it needs"
       ),
       Self::OutOfMemory => {
         f.write_str("no memory was left to judge the set, and there may be more that is wrong")

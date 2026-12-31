@@ -207,6 +207,24 @@ fn by_name() {
   );
 }
 
+/// A member of an element that lies deeper than a way from the entity goes is told as the collection.
+#[test]
+fn by_the_name_of_the_collection() {
+  let knots = knots().lacks(inner(7).then(Knot::A));
+  let set = Tables::builder(Sqlite).with(Table::new(NETS).elements(KNOTS, knots));
+  let set = set.build().unwrap();
+  let why = |steps| {
+    let member = inner(steps).then(Knot::A);
+    let made = set.encode_element(NETS, KNOTS, member, &i64::MIN);
+    made.map(|_| ()).map_err(|why| why.to_string())
+  };
+  assert_eq!(why(6), Ok(()));
+  assert_eq!(
+    why(7).unwrap_err(),
+    "net: Net.core.knots is lacked by this table"
+  );
+}
+
 /// A long number takes memory of the set's own, and says so if there is none.
 #[test]
 fn memory() {

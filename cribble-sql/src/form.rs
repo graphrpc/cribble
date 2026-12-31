@@ -6,7 +6,7 @@ use core::fmt;
 use cribble::{
   BadNumber, EnumMeta, Fit, Holds, HoldsForm, KindName, Length, Limbs, MemberMeta, Nanos,
   NoNameUnstorable, Number, NumberBuf, OutOfMemory, Unstorable, ValueRef,
-  enums::NO_NAME,
+  enums::{EnumValue, NO_NAME},
   plan::{Room, is_held},
   stored::{self, StoredError},
 };
@@ -112,6 +112,9 @@ pub enum Unfit {
   Narrow,
   /// It is an enum, which says itself how it is stored.
   Enumerated,
+  /// Its codec says of its values what does not go together: that they are an enum by name, and
+  /// numbers.
+  Contradictory,
 }
 
 /// Why a cell is none of a form's.
@@ -317,21 +320,27 @@ impl Values {
   /// Whether such a column is for the type's values. [`Form::of`] says where it may lack room for
   /// one of them.
   fn fits(&self, storage: Storage) -> Result<(), Unfit> {
+    if let Some(names) = self.names {
+      let form = match (self.kind, names.is_by_number()) {
+        (Some(KindName::Number), true) => Storage::I64,
+        (Some(KindName::Text), false) => Storage::Text,
+        _ => return Err(Unfit::Contradictory),
+      };
+      if form == Storage::I64 && has_room(self.holds, form).is_err() {
+        return Err(Unfit::Contradictory);
+      }
+      return (storage == form).then_some(()).ok_or(Unfit::Enumerated);
+    }
     let right = match self.kind {
       Some(KindName::Bool) => storage == Storage::Bool,
       Some(KindName::Float) => storage == Storage::F64,
       Some(KindName::Text) => storage == Storage::Text,
       Some(KindName::Bytes) => storage == self.bytes(),
       Some(KindName::Time) => storage.step().is_some(),
-      Some(KindName::Number) if self.names.is_some() => storage == Storage::I64,
-      Some(KindName::Number) => return self.number_fits(storage),
+      Some(KindName::Number) => return has_room(self.holds, storage),
       _ => false,
     };
-    match self.names {
-      _ if right => Ok(()),
-      Some(_) => Err(Unfit::Enumerated),
-      None => Err(Unfit::Kind),
-    }
+    right.then_some(()).ok_or(Unfit::Kind)
   }
 
   /// Why an enum's value has no text, if this is what stands for one that has none.
@@ -341,39 +350,38 @@ impl Values {
     let of = self.names.filter(has_none)?.name();
     Some(Unstorable::NoName(NoNameUnstorable::new(of, None)))
   }
+}
 
-  fn number_fits(&self, storage: Storage) -> Result<(), Unfit> {
-    let room = |has: bool| if has { Ok(()) } else { Err(Unfit::Narrow) };
-    match (self.holds.form(), storage) {
-      (_, _) if storage.holds().is_none() => Err(Unfit::Kind),
-      (HoldsForm::Unstated, _) => Ok(()),
-      (HoldsForm::Flags(_) | HoldsForm::Integer(_), Storage::I64) => Ok(()),
-      (HoldsForm::Integer(_) | HoldsForm::Decimal(_), Storage::TextNumber) => Ok(()),
-      (HoldsForm::Integer(of), Storage::Ordered(form)) => {
-        room(match (of.signed(), form.signed()) {
-          (false, true) => form.bits() > of.bits(),
-          (true, false) => false,
-          _ => form.bits() >= of.bits(),
-        })
+/// Whether a form is for the numbers that a type holds, and has room for each of them.
+pub(crate) fn has_room(holds: Holds, storage: Storage) -> Result<(), Unfit> {
+  let room = |has: bool| if has { Ok(()) } else { Err(Unfit::Narrow) };
+  match (holds.form(), storage) {
+    (_, _) if storage.holds().is_none() => Err(Unfit::Kind),
+    (HoldsForm::Unstated, _) => Ok(()),
+    (HoldsForm::Flags(_) | HoldsForm::Integer(_), Storage::I64) => Ok(()),
+    (HoldsForm::Integer(_) | HoldsForm::Decimal(_), Storage::TextNumber) => Ok(()),
+    (HoldsForm::Integer(of), Storage::Ordered(form)) => room(match (of.signed(), form.signed()) {
+      (false, true) => form.bits() > of.bits(),
+      (true, false) => false,
+      _ => form.bits() >= of.bits(),
+    }),
+    (HoldsForm::Decimal(of), Storage::Decimal(form)) => {
+      if of.scale() != form.scale() {
+        return Err(Unfit::Scale);
       }
-      (HoldsForm::Decimal(of), Storage::Decimal(form)) => {
-        if of.scale() != form.scale() {
-          return Err(Unfit::Scale);
-        }
-        room(match (of.digits(), form.digits()) {
-          (Some(of), Some(form)) => form >= of,
-          // 2^127 has 39 digits, and 10^38 is below it
-          (Some(of), None) => of <= 38,
-          (None, Some(form)) => form >= 39,
-          (None, None) => true,
-        })
-      }
-      (HoldsForm::Decimal(of), Storage::Coefficient(form)) if of.scale() != form.scale() => {
-        Err(Unfit::Scale)
-      }
-      (HoldsForm::Decimal(_), Storage::Coefficient(_)) => Ok(()),
-      _ => Err(Unfit::Kind),
+      room(match (of.digits(), form.digits()) {
+        (Some(of), Some(form)) => form >= of,
+        // 2^127 has 39 digits, and 10^38 is below it
+        (Some(of), None) => of <= 38,
+        (None, Some(form)) => form >= 39,
+        (None, None) => true,
+      })
     }
+    (HoldsForm::Decimal(of), Storage::Coefficient(form)) if of.scale() != form.scale() => {
+      Err(Unfit::Scale)
+    }
+    (HoldsForm::Decimal(_), Storage::Coefficient(_)) => Ok(()),
+    _ => Err(Unfit::Kind),
   }
 }
 
@@ -506,7 +514,50 @@ impl fmt::Display for Unfit {
       Self::Scale => "its scale is another",
       Self::Narrow => "one of its values would have no room there",
       Self::Enumerated => "an enum says itself how it is stored",
+      Self::Contradictory => "its codec says of its values what does not go together",
     })
+  }
+}
+
+/// What of an enum's value is in its column: its number, or its name.
+pub(crate) fn as_stored(of: &EnumMeta, value: &EnumValue) -> (Option<u32>, &'static str) {
+  match of.is_by_number() {
+    true => (value.number(), ""),
+    false => (None, value.name()),
+  }
+}
+
+/// Whether a check of the values can say more than the form does: the numbers or the names of an enum
+/// that takes no others, the declared flags, the range of a number that is narrower than its column,
+/// the length of a text or of bytes that the form does not name. `is_open` is an enum's.
+pub(crate) fn can_be_checked(
+  storage: Storage,
+  holds: Holds,
+  length: Length,
+  is_open: Option<bool>,
+) -> bool {
+  if let Some(is_open) = is_open {
+    return !is_open;
+  }
+  let form = storage.holds().map(|form| form.form());
+  match (holds.form(), form, storage) {
+    (_, _, Storage::Text) => length.most().is_some(),
+    (_, _, Storage::Blob(form)) => length.most().is_some() && form.length().is_none(),
+    (HoldsForm::Flags(_), ..) => true,
+    (HoldsForm::Integer(of), Some(HoldsForm::Integer(form)), _) => {
+      // the largest number has as many bits as there are without the sign's
+      let most = |bits: u32, signed: bool| bits.saturating_sub(signed.into());
+      let has_less = most(of.bits(), of.signed()) < most(form.bits(), form.signed());
+      has_less || (form.signed() && !of.signed())
+    }
+    // 64 bits have room for 18 whole digits, and 128 for 38
+    (HoldsForm::Decimal(of), _, Storage::Coefficient(_)) => {
+      of.digits().is_some_and(|digits| digits <= 18)
+    }
+    (HoldsForm::Decimal(of), Some(HoldsForm::Decimal(form)), _) => {
+      (of.digits()).is_some_and(|digits| digits < form.digits().unwrap_or(39))
+    }
+    _ => false,
   }
 }
 
@@ -523,41 +574,55 @@ impl Form {
     of: Values::numbers(KindName::Number, Holds::signed(64)),
   };
 
-  /// Whether a check of the values can say more than the form does: the numbers or the names of an
-  /// enum that takes no others, the declared flags, the range of a number that is narrower than its
-  /// column, the length of a text or of bytes that the form does not name.
+  /// Whether a check of the values can say more than the form does.
   pub(crate) fn has_checkable_values(&self) -> bool {
-    let Values {
-      kind,
-      holds,
-      length,
-      names,
-    } = self.of;
-    if let Some(names) = names {
-      return !names.is_open();
-    }
-    if matches!(kind, Some(KindName::Text | KindName::Bytes)) {
-      let is_named = matches!(self.storage, Storage::Blob(form) if form.length().is_some());
-      return length.most().is_some() && !is_named;
-    }
-    let form = self.storage.holds().map(|form| form.form());
-    match (holds.form(), form, self.storage) {
-      (HoldsForm::Flags(_), ..) => true,
-      (HoldsForm::Integer(of), Some(HoldsForm::Integer(form)), _) => {
-        // the largest number has as many bits as there are without the sign's
-        let most = |bits: u32, signed: bool| bits.saturating_sub(signed.into());
-        let has_less = most(of.bits(), of.signed()) < most(form.bits(), form.signed());
-        has_less || (form.signed() && !of.signed())
+    let holds = self.holds().or(self.storage.holds());
+    let is_open = self.of.names.map(EnumMeta::is_open);
+    let holds = holds.unwrap_or(Holds::UNSTATED);
+    can_be_checked(self.storage, holds, self.length(), is_open)
+  }
+
+  /// Whether a check of the values says the same of another column in this form. An enum that takes
+  /// others has none.
+  pub(crate) fn is_checked_like(&self, other: &Self) -> bool {
+    let cells = |of: &'static EnumMeta| of.values().iter().map(|value| as_stored(of, value));
+    let are_in = |some, all| cells(some).all(|one| cells(all).any(|other| one == other));
+    let are_alike = match (self.of.names, other.of.names) {
+      (Some(a), Some(b)) => are_in(a, b) && are_in(b, a),
+      (a, b) => a.is_none() && b.is_none(),
+    };
+    are_alike && (self.holds(), self.length()) == (other.holds(), other.length())
+  }
+
+  /// What the type holds, where its values are numbers and the form does not say it.
+  pub(crate) fn holds(&self) -> Option<Holds> {
+    let (own, holds) = (self.storage.holds()?, self.of.holds);
+    (holds != Holds::UNSTATED && holds != own).then_some(holds)
+  }
+
+  /// How long a text or bytes can be, where neither the form says it nor the names of an enum. Beside
+  /// those of one that takes no others it is said only where one of them is no such text.
+  pub(crate) fn length(&self) -> Length {
+    let is_said = match (self.storage, self.of.names) {
+      (Storage::Text, None) => false,
+      (Storage::Text, Some(names)) if names.is_open() => names.length() == self.of.length,
+      (Storage::Text, Some(names)) => {
+        let fits = |value: &EnumValue| self.measure(value.name().len()).is_ok();
+        names.values().iter().all(fits)
       }
-      // 64 bits have room for 18 whole digits, and 128 for 38
-      (HoldsForm::Decimal(of), _, Storage::Coefficient(_)) => {
-        of.digits().is_some_and(|digits| digits <= 18)
-      }
-      (HoldsForm::Decimal(of), Some(HoldsForm::Decimal(form)), _) => {
-        (of.digits()).is_some_and(|digits| digits < form.digits().unwrap_or(39))
-      }
-      _ => false,
+      (Storage::Blob(form), _) => form.length().is_some(),
+      _ => true,
+    };
+    if is_said {
+      Length::UNSTATED
+    } else {
+      self.of.length
     }
+  }
+
+  /// The values of an enum.
+  pub(crate) const fn names(&self) -> Option<&'static EnumMeta> {
+    self.of.names
   }
 
   /// The form of a member's column, or of an element's if the member is a collection. The column's

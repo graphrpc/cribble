@@ -58,6 +58,50 @@ fn an_enum_keeps_a_value_that_it_does_not_know() {
   );
 }
 
+/// Whoever writes a schema down gives each value a line of its own.
+#[test]
+fn a_value_is_named_as_a_member_is() {
+  let is_made = |make: fn() -> EnumMeta| std::panic::catch_unwind(make).is_ok();
+  let made: [fn() -> EnumMeta; 2] = [
+    || {
+      EnumMeta::by_name(
+        "state",
+        const { &[EnumValue::new("to do").with_was(&["öffen"])] },
+      )
+    },
+    || EnumMeta::by_number("state", const { &[EnumValue::new("to do").with_number(1)] }),
+  ];
+  assert!(made.into_iter().all(is_made));
+  let refused: [fn() -> EnumMeta; 5] = [
+    || EnumMeta::by_name("state", const { &[EnumValue::new("")] }),
+    || {
+      EnumMeta::by_name(
+        "state",
+        const { &[EnumValue::new("a"), EnumValue::new("to\ndo")] },
+      )
+    },
+    || {
+      EnumMeta::by_name(
+        "state",
+        const { &[EnumValue::new("a").with_was(&["b", "c\u{85}"])] },
+      )
+    },
+    || {
+      EnumMeta::by_number(
+        "state",
+        const { &[EnumValue::new("to\tdo").with_number(1)] },
+      )
+    },
+    || {
+      EnumMeta::by_number(
+        "state",
+        const { &[EnumValue::new("a").with_number(1).with_was(&[""])] },
+      )
+    },
+  ];
+  assert!(!refused.into_iter().any(is_made));
+}
+
 #[test]
 fn opening_an_enum_changes_no_stored_value() {
   assert_eq!(

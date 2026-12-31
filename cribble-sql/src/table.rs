@@ -285,8 +285,8 @@ impl<E: Entity, A: Allocator + Clone> Table<E, A> {
     self.say(link.steps(), Said::Unindexed)
   }
 
-  /// An index of this table is wanted. Of a view it is a promise: the table beneath has one that
-  /// serves.
+  /// An index of this table is wanted, unless the key, a `unique` or another index does all that it
+  /// would. Of a view it is a promise: the table beneath has one that serves.
   #[must_use]
   pub fn index(mut self, index: Index<E>) -> Self {
     self.raw.lost |= self.raw.indexes.give(*index.raw()).is_err();

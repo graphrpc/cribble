@@ -70,7 +70,7 @@ fn names() {
     }
     let name = name(&column, word);
     assert!(name.len() <= 63 && name.is_ascii(), "{name}");
-    let plain = column.chars().all(is_plain) && !column.as_bytes()[0].is_ascii_digit();
+    let plain = column.chars().all(is_letter) && !column.as_bytes()[0].is_ascii_digit();
     let stands = plain
       && name
         .strip_prefix("cribble ")

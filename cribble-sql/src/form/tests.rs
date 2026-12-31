@@ -1,4 +1,5 @@
 use super::*;
+use crate::samples::Torn;
 use cribble::{Blob, Path, Scalar, enums::EnumValue, kind, ops};
 use cribble_testkit::memory::Metered;
 use packvec::Utf8Bytes;
@@ -188,6 +189,25 @@ codecs! {
   };
 }
 
+/// It is stored by number, and its numbers are none of an enum's.
+struct Halved;
+
+impl Scalar for Halved {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Ordered;
+
+  const HOLDS: Holds = Holds::decimal(4, 2);
+  const ENUM: Option<&'static EnumMeta> = Some(&EnumMeta::by_number(
+    "Halved",
+    &[EnumValue::new("one").with_number(1)],
+  ));
+
+  fn lower(_: &Self) -> Number<'_> {
+    Number::int(1)
+  }
+}
+
 fn member<K: Scalar>() -> MemberMeta {
   Path::<(), K>::new(0).named("x")
 }
@@ -229,6 +249,8 @@ fn defaults_are_frozen() {
     (member::<NumberedU32>(), silent, Ok("i64")),
     (member::<Unstated>(), silent, Err(Unfit::NoWidth)),
     (member::<Moment>(), silent, Err(Unfit::NoUnit)),
+    (member::<Torn>(), silent, Err(Unfit::Contradictory)),
+    (member::<Halved>(), silent, Err(Unfit::Contradictory)),
     (member::<Moment>(), millis, Ok("unix-ms")),
   ] {
     let form = Form::of(&member, None, set).map(|form| form.storage().to_string());
@@ -238,7 +260,7 @@ fn defaults_are_frozen() {
 
 #[test]
 fn by_hand() {
-  use Unfit::{Enumerated, Kind, Narrow, Scale};
+  use Unfit::{Contradictory, Enumerated, Kind, Narrow, Scale};
   let words = [
     "bool",
     "i64",
@@ -287,6 +309,8 @@ fn by_hand() {
   is(member::<Named>(), &["text"], &[], Enumerated);
   is(member::<Numbered>(), &["i64"], &[], Enumerated);
   is(member::<NumberedU32>(), &["i64"], &[], Enumerated);
+  is(member::<Torn>(), &[], &[], Contradictory);
+  is(member::<Halved>(), &[], &[], Contradictory);
   let wide = ["i64", "u64", "u128", "i65", "i128", "text-number"];
   is(member::<u32>(), &wide, &[], Kind);
   is(member::<u64>(), &wide, &[], Kind);

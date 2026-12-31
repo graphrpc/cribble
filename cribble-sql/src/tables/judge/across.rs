@@ -1,6 +1,6 @@
 //! What no mapping can know by itself: how the tables of one entity stand to one another, and where
 //! a relation leads.
-use super::{Done, Judge, leaves, leaves_of, member};
+use super::{Done, Judge, inside, leaves, leaves_of};
 use crate::{
   Fault, Lies, Word,
   elements::RawElements,
@@ -9,11 +9,11 @@ use crate::{
   },
   index::RawIndex,
   tables::{Column, ListTable, Span},
-  words::{Said, join, order},
+  words::{Said, order, whole},
 };
 use cribble::{
-  MemberMeta, Meta, Steps,
-  plan::{Reach, Room},
+  Limit, Meta, NullOrder, OutOfMemory, RawSortKey, Rejection, Steps,
+  plan::{Order, Reach, Room},
 };
 use std::{alloc::Allocator, vec::Vec};
 
@@ -28,7 +28,7 @@ struct Side {
 impl Side {
   /// The way to a member, from the entity.
   fn whole(self, at: Steps) -> Steps {
-    join(self.list.unwrap_or(Steps::NONE), at).unwrap_or(at)
+    whole(self.list, at)
   }
 }
 
@@ -75,8 +75,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
         for (at, said) in elements.words().iter().filter(|(_, said)| is_owed(said)) {
           let is_said = own.is_some_and(|own| own.words().find(at, said.word()).is_some());
           if !is_said && !is_lacked(at) {
-            let whole = join(*list, at).unwrap_or(*list);
-            self.unsaid(n, m, whole, said.word())?
+            self.unsaid(n, m, whole(Some(*list), at), said.word())?
           }
         }
       }
@@ -244,43 +243,47 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       return Ok(());
     }
     let relation = self.field(n, at);
-    for (mine, its) in reach.held().zip(reach.named()) {
-      let mut there = Vec::new_in(self.alloc());
-      let inside = |side: Side, at| {
-        let of = self.table(side.table).of();
-        member(of, side.whole(at)).and_then(MemberMeta::inside)
+    for (leaf, other) in self.pairs(reach, holds, named)? {
+      let mut both = [(holds, leaf), (named, other)].into_iter();
+      if let Some((side, leaf)) = both.find(|(side, leaf)| self.lacks(*side, *leaf)) {
+        let place = self.place(side.table, side.whole(leaf));
+        let lacked = LackedFault::new(place, Word::Lacks, Some(relation));
+        self.tell(n, Fault::Lacked(lacked))?;
+        continue;
+      }
+      let (Some(a), Some(b)) = (self.column(holds, leaf), self.column(named, other)) else {
+        continue;
       };
-      leaves(inside(named, its), its, &mut |leaf| there.give(leaf))?;
-      let mut its = there.iter().copied();
-      leaves(inside(holds, mine), mine, &mut |leaf| {
-        let Some(other) = its.next() else {
-          return Ok(());
-        };
-        for (side, leaf) in [(holds, leaf), (named, other)] {
-          if self.lacks(side, leaf) {
-            let place = self.place(side.table, side.whole(leaf));
-            let lacked = LackedFault::new(place, Word::Lacks, Some(relation));
-            return self.tell(n, Fault::Lacked(lacked));
-          }
-        }
-        let (Some(a), Some(b)) = (self.column(holds, leaf), self.column(named, other)) else {
-          return Ok(());
-        };
-        let (a, b) = (a.form.storage(), b.form.storage());
-        if a == b {
-          return Ok(());
-        }
-        let lies = |side: Side, at, form| Lies::new(self.field(side.table, side.whole(at)), form);
-        let (mine, its) = (lies(holds, leaf, a), lies(named, other, b));
-        let unlike = UnlikeFault::new(self.place(n, at), mine, its);
-        self.tell(n, Fault::Unlike(unlike))
-      })?
+      let (a, b) = (a.form.storage(), b.form.storage());
+      if a == b {
+        continue;
+      }
+      let lies = |side: Side, at, form| Lies::new(self.field(side.table, side.whole(at)), form);
+      let (mine, its) = (lies(holds, leaf, a), lies(named, other, b));
+      let unlike = UnlikeFault::new(self.place(n, at), mine, its);
+      self.tell(n, Fault::Unlike(unlike))?
     }
     Ok(())
   }
 
+  /// The values that a relation compares, each with its other, and each two of them once.
+  fn pairs(&self, reach: &Reach, holds: Side, named: Side) -> Done<Vec<(Steps, Steps), A>> {
+    let mut all = Vec::new_in(self.alloc());
+    for (mine, its) in reach.held().zip(reach.named()) {
+      let inside = |side: Side, at| inside(self.table(side.table).of(), side.list, at);
+      let mut there = Vec::new_in(self.alloc());
+      leaves(inside(named, its), its, &mut |leaf| there.give(leaf))?;
+      let mut its = there.into_iter();
+      leaves(inside(holds, mine), mine, &mut |leaf| match its.next() {
+        Some(other) if !all.contains(&(leaf, other)) => all.give((leaf, other)),
+        _ => Ok(()),
+      })?
+    }
+    Ok(all)
+  }
+
   /// Whether a database can hold a reference to what it says: it names the key of a table beside its
-  /// own, or members that are unique there, and all of them.
+  /// own, or members that are unique there, and all of them, each once and by another of its own.
   fn can_be_enforced(&self, reach: &Reach, holds: Side, named: Side) -> Done<bool> {
     let to = self.table(named.table);
     let part = match holds.list {
@@ -294,19 +297,23 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     if reach.raw().is_back() || to.is_view() || !is_beside {
       return Ok(false);
     }
+    let pairs = self.pairs(reach, holds, named)?;
+    let (mut mine, mut its) = (Vec::new_in(self.alloc()), Vec::new_in(self.alloc()));
+    (pairs.iter()).try_for_each(|(one, other)| mine.give(*one).and_then(|()| its.give(*other)))?;
+    [&mut mine, &mut its].into_iter().for_each(once);
+    if mine.len() < pairs.len() || its.len() < pairs.len() {
+      return Ok(false);
+    }
     let names = |set: &[Steps]| {
       let mut all = Vec::new_in(self.alloc());
       leaves_of(to.of(), set, &mut |leaf| all.give(leaf))?;
-      all.sort_unstable_by(order);
-      Done::Ok(all)
+      once(&mut all);
+      Done::Ok(all == its)
     };
-    let mut named = Vec::new_in(self.alloc());
-    reach.named().try_for_each(|at| named.give(at))?;
-    let named = names(&named)?;
     let mut sets = [to.of().key()]
       .into_iter()
       .chain(to.of().unique().iter().copied());
-    sets.try_fold(false, |found, set| Ok(found || names(set)? == named))
+    sets.try_fold(false, |found, set| Ok(found || names(set)?))
   }
 
   /// The indexes that a mapping declares, for its rows and for the elements of its collections.
@@ -332,7 +339,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
   fn declared(&mut self, side: Side, all: &[RawIndex]) -> Done<Span> {
     let from = self.set.indexes.len();
     for index in all {
-      if index.is_long() {
+      if index.is_long() || self.has_long_order(side, index)? {
         let place = self.place(side.table, side.whole(Steps::NONE));
         self.tell(side.table, Fault::LongIndex(place))?
       }
@@ -344,8 +351,48 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
           self.tell(side.table, Fault::Lacked(lacked))?
         }
       }
+      for key in index.keys() {
+        let why = self.refusal(side, [key])?;
+        // a limit that is passed is told in other words
+        if why.is_some_and(|why| !why.is_limit()) {
+          let place = self.place(side.table, side.whole(key.at()));
+          self.tell(side.table, Fault::Unsortable(place))?
+        }
+      }
       self.set.indexes.give(*index)?
     }
     Span::behind(from, self.set.indexes.len())
   }
+
+  /// Whether the entity's key makes the order of an index longer than one can be.
+  fn has_long_order(&self, side: Side, index: &RawIndex) -> Done<bool> {
+    if side.list.is_some() {
+      return Ok(false);
+    }
+    let why = self.refusal(side, index.keys())?;
+    Ok(matches!(why, Some(Rejection::Limit(over)) if over.which() == Limit::SortKeys))
+  }
+
+  /// Why no query may sort by these keys, wherever the settings put nulls. An element that is one
+  /// value is pinned by each of its indexes, which leaves nothing of a key.
+  fn refusal(
+    &self,
+    side: Side,
+    keys: impl IntoIterator<Item = RawSortKey>,
+  ) -> Done<Option<Rejection>> {
+    let Some(of) = inside(self.table(side.table).of(), side.list, Steps::NONE) else {
+      return Ok(None);
+    };
+    let mut links = Vec::new_in(self.alloc());
+    match Order::resolve(of, keys, NullOrder::Smallest, &mut links) {
+      Err(Rejection::OutOfMemory) => Err(OutOfMemory),
+      order => Ok(order.err()),
+    }
+  }
+}
+
+/// In their order, and each of them once.
+fn once<A: Allocator>(all: &mut Vec<Steps, A>) {
+  all.sort_unstable_by(order);
+  all.dedup()
 }

@@ -1,9 +1,10 @@
 //! The entities of this crate's tests, as another crate has them.
+use crate::{Elements, Name, Sqlite, Storage, Table, Tables, tables::Builder};
 use cribble::{
-  BadValue, Borrows, Filter, Guarded, Holds, LiftIn, Nanos, Number, Scalar, Unstorable, ValueRef,
-  kind, ops,
+  BadValue, Borrows, EnumMeta, Filter, Guarded, Holds, LiftIn, List, Nanos, Number, Path, Scalar,
+  Unstorable, ValueRef, Whole, enums::EnumValue, kind, ops, path::Maybe,
 };
-use std::{boxed::Box, collections::BTreeSet, string::String, vec::Vec};
+use std::{alloc::Allocator, boxed::Box, collections::BTreeSet, string::String, vec::Vec};
 
 /// An instant, in milliseconds since 1970.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +89,23 @@ impl Scalar for Any {
 impl<A> LiftIn<A> for Any {
   fn lift_in(v: ValueRef<'_>, alloc: &A) -> Result<Self, BadValue> {
     i64::lift_in(v, alloc).map(Self)
+  }
+}
+
+/// Its numbers are to be stored by their names.
+#[derive(Clone)]
+pub(crate) struct Torn;
+
+impl Scalar for Torn {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Ordered;
+
+  const ENUM: Option<&'static EnumMeta> =
+    Some(&EnumMeta::by_name("Torn", &[EnumValue::new("one")]));
+
+  fn lower(_: &Self) -> Number<'_> {
+    Number::int(1)
   }
 }
 
@@ -288,4 +306,77 @@ pub(crate) struct Nest {
 pub(crate) struct Egg {
   pub(crate) size: i64,
   pub(crate) inner: Option<Box<Egg>>,
+}
+
+/// Its elements hold themselves, so their members can lie deeper than a way from the entity goes.
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+pub(crate) struct Net {
+  #[cribble(key)]
+  pub(crate) id: i64,
+  pub(crate) core: Core,
+}
+
+#[derive(cribble::Composite)]
+pub(crate) struct Core {
+  pub(crate) knots: Vec<Knot>,
+}
+
+#[derive(cribble::Composite)]
+pub(crate) struct Knot {
+  pub(crate) n: i64,
+  pub(crate) a: Option<i64>,
+  #[cribble(nulls = last)]
+  pub(crate) b: Option<i64>,
+  #[cribble(nulls = first)]
+  pub(crate) end: Option<End>,
+  pub(crate) inner: Option<Box<Knot>>,
+}
+
+#[derive(cribble::Composite)]
+pub(crate) struct End {
+  pub(crate) y: i64,
+  pub(crate) z: Option<i64>,
+}
+
+pub(crate) const NETS: Name<Net> = Name::new("net");
+pub(crate) const KNOTS: Path<Net, List<Whole<Knot>>> = Net::CORE.then(Core::KNOTS);
+
+/// Its elements, as deep as a path goes.
+pub(crate) fn knots() -> Elements<Knot> {
+  let last = inner(7);
+  Elements::new()
+    .lacks(last.then(Knot::INNER))
+    .lacks(last.then(Knot::END))
+}
+
+/// The knot at the end of so many steps.
+pub(crate) fn inner(steps: usize) -> Path<Knot, Whole<Knot>, Maybe> {
+  (1..steps).fold(Knot::INNER, |way, _| way.then(Knot::INNER))
+}
+
+pub(crate) const PROJECTS: Name<Project> = Name::new("project");
+pub(crate) const ISSUES: Name<Issue> = Name::new("issue");
+pub(crate) const COMMENTS: Name<Comment> = Name::new("comment");
+pub(crate) const PLANS: Name<Plan> = Name::new("plan");
+pub(crate) const BOARDS: Name<Board> = Name::new("board");
+pub(crate) const LOG: Name<HTTPLogLine> = Name::new("http_log_line");
+
+/// How an issue's two nulls are told that no column shows.
+pub(crate) fn told<A: Allocator + Clone>(table: Table<Issue, A>) -> Table<Issue, A> {
+  table
+    .presence(Issue::PHONES, "has_phones")
+    .null_when_empty(Issue::HOME)
+}
+
+/// Every table to which the others lead.
+pub(crate) fn all<A: Allocator + Clone>(alloc: A) -> Builder<Sqlite, A> {
+  Tables::builder_in(Sqlite, alloc.clone())
+    .with_instants(Storage::UnixMs)
+    .with(Table::new_in(PROJECTS, alloc.clone()))
+    .with(told(Table::new_in(ISSUES, alloc.clone())))
+    .with(Table::new_in(COMMENTS, alloc.clone()))
+    .with(Table::new_in(PLANS, alloc.clone()))
+    .with(Table::new_in(BOARDS, alloc.clone()))
+    .with(Table::new_in(LOG, alloc))
 }

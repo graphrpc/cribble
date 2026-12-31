@@ -98,7 +98,8 @@ impl<E> Index<E> {
   }
 
   /// With this order behind them, of at most eight keys, without those that the entity's key adds:
-  /// `[Issue::OPENED.desc()]`.
+  /// `[Issue::OPENED.desc()]`. A key that no query may have is a fault of the set, such as one with a
+  /// client's null.
   #[must_use]
   pub fn by(mut self, order: impl IntoIterator<Item: Into<SortKey<E>>>) -> Self {
     for key in order {

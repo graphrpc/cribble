@@ -24,7 +24,9 @@ impl<A: Allocator + Clone> Order<A> {
   /// references that the kept keys pass.
   ///
   /// The caller has held to the limits how many keys and references these are, as they were said.
-  pub(crate) fn resolve(
+  ///
+  /// cribble-sql asks it too, for an index goes on as the order of a page does: so it is `pub`.
+  pub fn resolve(
     of: &'static Meta,
     asked: impl IntoIterator<Item = RawSortKey>,
     nulls: NullOrder,
@@ -243,18 +245,11 @@ impl OrderKey {
       _ => {}
     }
     let descending = asked.is_descending();
-    let nulls = match (asked.nulls().or(said), order) {
+    let usual = order.places().map(|places| places[usize::from(descending)]);
+    let nulls = match asked.nulls().or(said).or(usual) {
       _ if !member.nullable => NullPlace::First,
-      (Some(place), _) => place,
-      (None, NullOrder::First) => NullPlace::First,
-      (None, NullOrder::Last) => NullPlace::Last,
-      (None, NullOrder::Smallest) if descending => NullPlace::Last,
-      (None, NullOrder::Smallest) => NullPlace::First,
-      (None, NullOrder::Largest) if descending => NullPlace::First,
-      (None, NullOrder::Largest) => NullPlace::Last,
-      (None, NullOrder::Explicit) => {
-        return Err(Rejection::UnsaidNulls(UnsaidNullsRejection::new(field)));
-      }
+      Some(place) => place,
+      None => return Err(Rejection::UnsaidNulls(UnsaidNullsRejection::new(field))),
     };
     Ok(Self {
       member,

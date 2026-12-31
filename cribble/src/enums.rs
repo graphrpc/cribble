@@ -1,6 +1,7 @@
 //! How an enum is stored, and what it makes of a value it does not know.
 use crate::{BadKind, BadValue, KindName, Length, ValueRef};
 use core::fmt;
+use cribble_model::is_name;
 use vitrina::View;
 
 #[cfg(test)]
@@ -29,6 +30,22 @@ impl EnumValue {
       number: None,
     }
   }
+
+  /// A name of it is a name as that of a member is, and so is an earlier one.
+  const fn hold(&self) {
+    assert!(is_name(self.name), "this is no name for a value");
+    earlier(self.was);
+  }
+}
+
+/// Earlier names, each of which is a name.
+pub(crate) const fn earlier(was: &'static [&'static str]) -> &'static [&'static str] {
+  let mut i = 0;
+  while i < was.len() {
+    assert!(is_name(was[i]), "this is no earlier name");
+    i += 1
+  }
+  was
 }
 
 /// An enum's names and numbers, and which of them its column holds.
@@ -54,7 +71,8 @@ pub struct EnumMeta {
 }
 
 impl EnumMeta {
-  /// Stored by name. No value is called [`NO_NAME`].
+  /// Stored by name. No value is called [`NO_NAME`], and no name of one, or an earlier one, is empty
+  /// or has a control character.
   ///
   /// The names differ, and without a catch-all they differ in more than ASCII case. Nothing here
   /// looks: that costs the square of their count in every compilation. Of two alike the first is
@@ -66,6 +84,7 @@ impl EnumMeta {
         !matches!(values[i].name.as_bytes(), [0]),
         "no value may be called `NO_NAME`: it stands for one without a stored form"
       );
+      values[i].hold();
       i += 1
     }
     Self {
@@ -80,6 +99,7 @@ impl EnumMeta {
 
   /// Stored by number: each value has one, and no two the same; the names differ too, in more than
   /// ASCII case. Nothing here looks for a twin: of two alike the first is read, and the second never.
+  /// The names are held to the same as [`by_name`](Self::by_name) holds them to.
   pub const fn by_number(name: &'static str, values: &'static [EnumValue]) -> Self {
     let mut i = 0;
     while i < values.len() {
@@ -87,6 +107,7 @@ impl EnumMeta {
         values[i].number.is_some(),
         "an enum that is stored by number has one for each value"
       );
+      values[i].hold();
       i += 1
     }
     Self {

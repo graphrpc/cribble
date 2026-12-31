@@ -2,7 +2,10 @@
 //! integer's scale; the name of a constraint can.
 //!
 //! The names and the conditions stand in databases, so neither ever changes.
-use crate::Storage;
+use crate::{
+  Storage,
+  text::{Quoted, is_letter, is_plain},
+};
 use core::fmt::{self, Write as _};
 use cribble::{Holds, Number, NumberBuf, stored};
 use packvec::{BytesMut, Utf8BytesMut};
@@ -42,15 +45,11 @@ impl fmt::Write for Bytes {
   }
 }
 
-const fn is_plain(c: char) -> bool {
-  c.is_ascii_alphanumeric() || c == '_'
-}
-
 /// Whether the checks of two columns with these names could have one name, in whatever form each
 /// lies: their hashes are one, and so are the letters that stand before the hash of the longest word.
 pub(crate) fn is_level(a: &str, b: &str) -> bool {
   fn begins(name: &str) -> impl Iterator<Item = char> {
-    let shown = |c| if is_plain(c) { c } else { '_' };
+    let shown = |c| if is_letter(c) { c } else { '_' };
     name.chars().map(shown).take(21)
   }
 
@@ -72,31 +71,15 @@ impl fmt::Display for CheckName<'_> {
     // the longest word has 25 letters, so 30 are left
     let room = LONGEST.saturating_sub(around.0);
     f.write_str("cribble ")?;
-    let plain = column.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-      && column.chars().all(is_plain);
-    if plain && column.len() <= room {
+    if is_plain(column) && column.len() <= room {
       f.write_str(column)?
     } else {
       for c in column.chars().take(room.saturating_sub(9)) {
-        f.write_char(if is_plain(c) { c } else { '_' })?
+        f.write_char(if is_letter(c) { c } else { '_' })?
       }
       write!(f, "~{:08x}", hash(column))?
     }
     write!(f, " {storage}")
-  }
-}
-
-/// A name, quoted.
-struct Quoted<'a>(&'a str);
-
-impl fmt::Display for Quoted<'_> {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_char('"')?;
-    for (i, part) in self.0.split('"').enumerate() {
-      f.write_str(if i > 0 { "\"\"" } else { "" })?;
-      f.write_str(part)?
-    }
-    f.write_char('"')
   }
 }
 

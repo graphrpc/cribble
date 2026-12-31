@@ -117,7 +117,9 @@ impl<C, A: Allocator + Clone> Elements<C, A> {
   }
 
   /// Its name. It lies in the same part of the database as the table of the row that has the
-  /// collection, and may be the table of an entity, whose rows the elements are then.
+  /// collection, and may be the table of an entity, whose rows the elements are then. A `unique` that
+  /// keeps two of them from one place is wanted there, unless the key or a `unique` of that entity
+  /// does it.
   #[must_use]
   pub fn table(mut self, name: &'static str) -> Self {
     self.raw.table = Some(name);

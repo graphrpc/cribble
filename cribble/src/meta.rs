@@ -2,7 +2,7 @@
 use crate::{
   Cell, EnumMeta, Filter, Holds, KindName, Length, OpSet, Row, Unstorable, ValueRef,
   borrowed::Borrowed,
-  enums::NO_NAME,
+  enums::{NO_NAME, earlier},
   filter::RawFilter,
   guard::{Anywhere, GuardWord, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
   link::RawLink,
@@ -167,15 +167,6 @@ impl MemberMeta {
     }
     matches!(v, ValueRef::Text(NO_NAME)).then_some(of.name())
   }
-}
-
-const fn earlier(was: &'static [&'static str]) -> &'static [&'static str] {
-  let mut i = 0;
-  while i < was.len() {
-    assert!(is_name(was[i]), "this is no earlier name");
-    i += 1
-  }
-  was
 }
 
 const fn same_kind(a: Option<KindName>, b: Option<KindName>) -> bool {

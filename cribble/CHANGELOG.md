@@ -40,3 +40,4 @@
 - `Gate::with_seal` seals the page tokens, for a tenant or whatever else they belong to.
 - A matcher sorts by `compare`, gives a `Page` of rows by `page`, forward and backward, and the `PageToken` of a row by `token`.
 - `Cost` says how many sort keys were asked for, and how many references they pass.
+- The names of an enum's values, and their earlier ones, are held to what the names of types and members are: an empty one, or one with a control character, does not compile.

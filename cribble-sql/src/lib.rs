@@ -33,6 +33,8 @@ mod param;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod samples;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod schema;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod sqlite;
 mod storage;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -65,6 +67,7 @@ pub use {
   form::{Encoded, LengthMisfit, LongMisfit, Misfit, Unfit},
   index::Index,
   name::{Name, TableName},
+  schema::{BadLine, BadSchema, NeedsError, Schema},
   table::{Part, Table},
   tables::{Builder, Tables},
   words::Word,
