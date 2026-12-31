@@ -210,7 +210,10 @@ impl<A: Allocator + Clone> Form<'_, A> {
     let mut left = Left(values);
     for key in self.order.keys() {
       if let Some(v) = left.value(key).map_err(Rejection::Token)? {
-        limits.hold_operand(v)?
+        limits.hold_operand(v)?;
+        if key.is_narrower_than(v) {
+          return Err(Rejection::Token(TokenFault::OtherOrder));
+        }
       }
     }
     match left.0 {
@@ -285,11 +288,23 @@ impl OrderKey {
         // one without a sign may need a byte more for it
         match holds.bits()? {
           0 => 0,
-          bits => (bits + u32::from(!holds.is_signed())).div_ceil(8),
+          bits => bits
+            .saturating_add(u32::from(!holds.is_signed()))
+            .div_ceil(8),
         }
       }
       KindName::Text | KindName::Bytes => self.meta.length().most()?,
     })
+  }
+
+  /// Whether that is a number of more bytes than any value of the member's type has, so that no page
+  /// can have begun there. To compare a row with one of n limbs and as many digits after the point as
+  /// it has takes up to n * n divisions.
+  fn is_narrower_than(&self, v: ValueRef<'_>) -> bool {
+    let ValueRef::Number(n) = v else {
+      return false;
+    };
+    self.widest().is_some_and(|most| n.len() > most as usize)
   }
 
   /// Whether a client may send back the largest value that it can have.
