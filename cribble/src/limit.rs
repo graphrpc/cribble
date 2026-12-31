@@ -11,8 +11,11 @@ mod tests;
 #[view(view = copy)]
 #[non_exhaustive]
 pub enum Limit {
-  /// The nodes of a filter.
+  /// The nodes of a filter, as it was said.
   Nodes,
+  /// The nodes of the tree that a gate makes of a filter. A whole composite becomes several there,
+  /// and so does a path through references.
+  TreeNodes,
   /// Groups inside each other.
   Depth,
   /// Collections and relations inside each other.
@@ -39,15 +42,22 @@ pub enum Limit {
   Joins,
   /// The keys of an order.
   SortKeys,
-  /// The rows of a page.
+  /// The rows of a page. Rows that are named, one by each key, are a page of their own where no size
+  /// is said: [`Items`](Self::Items) bounds them.
   PageSize,
   /// The bytes of a page token.
   Token,
 }
 
 /// Each limit's name, what stands for a client, and what nobody passes.
-const TABLE: [(Limit, &str, u32, u32); 16] = [
+const TABLE: [(Limit, &str, u32, u32); 17] = [
   (Limit::Nodes, "nodes in a filter", 128, 10_000),
+  (
+    Limit::TreeNodes,
+    "nodes in a finished tree",
+    100_000,
+    100_000,
+  ),
   (Limit::Depth, "groups inside each other", 8, 32),
   (
     Limit::Scopes,

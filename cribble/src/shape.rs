@@ -99,7 +99,7 @@ pub struct Facts {
   values: Option<&'static EnumMeta>,
   /// Gives the composite's own metadata.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  #[view(get(by = copy))]
+  #[view(get(by = copy, vis = pub(crate)))]
   inside: Option<MetaFn>,
 }
 

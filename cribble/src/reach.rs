@@ -52,17 +52,18 @@ impl Reach {
     };
     let raw = follow(from, prefix)?.relations().get(usize::from(n))?;
     // the way to the reference starts at the type that holds it: this one, or the far one
-    let (mut here, way) = match raw.is_back() {
+    let (start, way) = match raw.is_back() {
       true if prefix.is_empty() => (raw.root(), raw.way()),
       true => return None,
       false => (from, prefix.join(raw.way())?),
     };
+    let mut here = Some(start);
     let (mut list, mut passed, mut rest) = (None, Steps::NONE, Steps::NONE);
     for hop in way.iter() {
       let Hop::Member(n) = hop else {
         return None;
       };
-      let member = here.members().get(usize::from(n))?;
+      let member = here?.members().get(usize::from(n))?;
       (passed, rest) = (passed.and(hop)?, rest.and(hop)?);
       if !matches!(member.list(), ListKind::No) {
         if list.is_some() {
@@ -70,7 +71,7 @@ impl Reach {
         }
         (list, rest) = (Some(passed), Steps::NONE)
       }
-      here = member.inside().unwrap_or(here)
+      here = member.inside()
     }
     // the whole way to each member, from the type and not from the element alone. What a reference
     // names has no way before it
@@ -86,6 +87,19 @@ impl Reach {
       list,
       rest,
     })
+  }
+
+  /// Whether at most one row is behind it.
+  pub(crate) fn is_one(&self) -> bool {
+    self.raw.is_one() && (self.raw.is_back() || self.list.is_none())
+  }
+
+  /// The way to the relation itself, as whoever asks is told of it.
+  pub(crate) fn path(&self) -> FieldPath {
+    let at = self
+      .prefix
+      .then(Steps::one(Hop::Relation(self.raw.number())));
+    FieldPath::new(self.from, at)
   }
 
   /// The members that hold the reference, from its row, or from the element.
@@ -159,14 +173,19 @@ impl Side {
 /// The last step of a way, and those before it.
 fn last(way: Steps) -> Option<(Steps, Hop)> {
   let n = way.len().checked_sub(1)?;
-  let before = way.iter().take(n);
-  let before = before.fold(Steps::NONE, |s, hop| s.then(Steps::one(hop)));
-  Some((before, way.get(n)?))
+  Some((way.first(n), way.get(n)?))
 }
 
 /// The type at the end of a way from another.
 fn follow(of: &'static Meta, way: Steps) -> Option<&'static Meta> {
   way.iter().try_fold(of, |here, hop| step(here, hop)?.1)
+}
+
+/// The first collection on a way from that type, and the way from an element of it.
+pub(crate) fn collection(of: &'static Meta, at: Steps) -> Option<(Steps, Steps)> {
+  let is_list = |m: &MemberMeta| !matches!(m.list(), ListKind::No);
+  let n = (1..=at.len()).find(|n| member(of, at.first(*n)).is_some_and(is_list))?;
+  Some((at.first(n), at.skip(n)))
 }
 
 /// The member at the end of a way, through composites and through the elements of collections.

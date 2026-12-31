@@ -1,5 +1,9 @@
 use super::*;
-use crate::{Lift, ListKind, fixture::entities::*, path::Hop};
+use crate::{
+  Answer, FieldRef, Gate, Lift, ListKind, Policy, Profile, Settings, Use, Verdict,
+  fixture::entities::*, path::Hop,
+};
+use core::cell::RefCell;
 use std::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 
 fn asked<E>(r: Request<E>) -> Asked<E> {
@@ -521,7 +525,7 @@ fn what_a_request_is_made_of_has_not_grown() {
     size_of::<Request<Issue>>(),
     size_of::<crate::plan::Plan>(),
   ];
-  let most = [18, 416, 56, 272, 472];
+  let most = [18, 416, 56, 272, 480];
   assert!(
     sizes.iter().zip(most).all(|(n, most)| *n <= most),
     "{sizes:?}"
@@ -556,16 +560,45 @@ fn a_request_says_a_limit_before_the_memory() {
   assert_eq!(why(keys), Rejection::over(Limit::Items));
 }
 
-/// Wherever the memory ends in a key, what is wrong with a later part of it is said.
-#[test]
-fn a_later_part_of_a_key_is_looked_at_without_memory() {
-  let (long, memory) = (Rejection::over(Limit::OperandBytes), Rejection::OutOfMemory);
-  assert_eq!(also(Err(memory), || Err(long)), Err(long));
-  assert_eq!(also(Err(memory), || Ok(true)), Err(memory));
-  assert_eq!(also(Err(memory), || Err(memory)), Err(memory));
-  assert_eq!(also(Ok(true), || Err(memory)), Err(memory));
-  // nothing is said of what comes after a limit, or after a null
-  for said in [Err(long), Ok(false)] {
-    assert_eq!(also(said, || unreachable!()), said)
+/// Keeps the names that it is asked, as a policy or as a data source.
+#[derive(Default)]
+struct Asks(RefCell<Vec<String>>);
+
+impl Policy for Asks {
+  fn check(&self, field: &FieldRef<'_>, usage: Use) -> Verdict {
+    let name = format!("{}.{}", field.of(), field.name());
+    self
+      .0
+      .borrow_mut()
+      .push(format!("{name} {usage} via {:?}", field.via()));
+    Verdict::Allow
   }
+}
+
+impl Profile for Asks {
+  fn answers(&self, via: &[FieldPath], field: FieldPath, usage: Use) -> Answer {
+    self
+      .0
+      .borrow_mut()
+      .push(format!("{field} {usage} via {via:?}"));
+    Answer::Exact
+  }
+}
+
+/// A key that is an element without members of its own has no name but its collection's.
+#[test]
+fn a_key_among_elements_is_asked_for_as_their_collection() {
+  let element = [Issue::LABEL_IDS.at()];
+  let keys = KeyList::new(Meta::of::<Issue>(), element, Global);
+  let (rules, store, settings) = (Asks::default(), Asks::default(), Settings::new());
+  let gate = Gate::untrusted(&settings)
+    .with_policy(&rules)
+    .with_profile(&store);
+  gate.check(Request::<Issue>::named(keys, Global)).unwrap();
+  let want = [
+    "Issue.label_ids `any` via []",
+    "Issue.label_ids equality via []",
+  ];
+  assert_eq!(rules.0.into_inner(), want);
+  assert_eq!(store.0.into_inner(), want);
 }

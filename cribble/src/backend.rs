@@ -69,8 +69,11 @@ impl fmt::Display for Reason {
 /// What a backend can answer of an entity. A gate that holds one refuses the rest before anything
 /// runs.
 ///
-/// `via` are the relations that lead from the request's own rows to those of the field, the nearest
-/// first: empty for a field of the rows themselves.
+/// `via` are the collections and the relations that lead from the request's own rows to the field, the
+/// outermost first, as a [`Policy`](crate::Policy) has them: empty for a field of the rows themselves.
+/// It is asked of what a request says, its list of keys too, and neither of a guard nor of what the
+/// server's own code adds. A test that every row answers alike, such as one of an empty list, is
+/// simplified away before: the policy sees it, and this does not.
 pub trait Profile {
   /// Whether it answers this use of that member or relation.
   fn answers(&self, via: &[FieldPath], field: FieldPath, usage: Use) -> Answer;

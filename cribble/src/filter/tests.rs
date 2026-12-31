@@ -133,6 +133,7 @@ fn node(f: &Made, at: usize, of: Option<&'static Meta>, row: Cell<'_>, many: u64
       edges,
       first,
       count,
+      ..
     }) => {
       let given = &f.operands[*first as usize..][..*count as usize];
       let (cell, whole) = match on {

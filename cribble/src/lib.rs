@@ -50,9 +50,15 @@ mod backend;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod borrowed;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod checked;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod cost;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod field;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod filter;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod gate;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod link;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -80,13 +86,16 @@ mod request;
 pub use {
   backend::{Answer, Profile, Projection, Reason, Seal, SealError},
   borrowed::{Borrowed, Borrows},
+  checked::Checked,
   codec::Blob,
+  cost::Cost,
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged},
+  gate::Gate,
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
   memory::{Memory, OutOfMemory},
   meta::{
-    Composite, Entity, GuardIn, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaFn, Parts, Whole,
+    Composite, Entity, GuardIn, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaId, Parts, Whole,
   },
   number::{BadNumber, Fit, NumberBuf},
   op::{Op, Quant},

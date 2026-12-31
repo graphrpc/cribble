@@ -34,6 +34,9 @@
 //! case_a_composite_as_rows: E0277, "an entity says `guarded` or `unguarded`"
 //! case_rows_as_a_composite: E0277, "a composite has no guard of its own"
 //! case_a_meta_by_hand: E0451
+//! case_an_id_by_hand: E0277, "From<TypeId>` is not satisfied"
+//! case_a_function_that_gives_a_meta: E0432, "no `MetaFn` in the root"
+//! case_the_function_in_a_shape: E0624, "method `inside` is private"
 //! case_a_name_of_nothing: E0080, "this is no name for a type"
 //! case_a_member_of_no_name: E0080, "this is no name for a member or a relation"
 //! case_an_earlier_name_of_nothing: E0080, "this is no earlier name"
@@ -96,6 +99,7 @@
 //! case_a_guard_word_of_ones_own: E0277, "cannot have this guard word"
 #![allow(unexpected_cfgs, dead_code)]
 use cribble::{enums::*, guard::*, ops, path::*, *};
+use std::collections::HashSet;
 
 /// How a field is read, for these entities alone.
 trait Held {
@@ -1131,6 +1135,19 @@ fn by_hand() -> Meta {
   }
 }
 
+#[cfg(case_an_id_by_hand)]
+fn id_by_hand() -> MetaId {
+  std::any::TypeId::of::<Unit>().into()
+}
+
+#[cfg(case_a_function_that_gives_a_meta)]
+use cribble::MetaFn;
+
+#[cfg(case_the_function_in_a_shape)]
+fn inside() {
+  <Whole<Place> as Shape>::FACTS.inside();
+}
+
 #[cfg(case_a_guard_word_of_ones_own)]
 struct Mine;
 
@@ -1187,6 +1204,8 @@ fn two_types_of_one_name_are_two() {
   assert_eq!(a.name(), b.name());
   assert_ne!(a, b);
   assert_eq!(a, Meta::of::<Versioned<i64>>());
+  let ids: HashSet<MetaId> = [a, b, Meta::of::<Versioned<i64>>()].map(Meta::id).into();
+  assert_eq!(ids.len(), 2);
 }
 
 #[test]

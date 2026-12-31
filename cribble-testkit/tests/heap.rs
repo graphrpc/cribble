@@ -133,7 +133,7 @@ struct Seat {
   shift: Shift,
 }
 
-/// Its guard asks nothing of the heap.
+/// Its guard asks nothing of the heap. The last part of its key does.
 struct Sprint {
   id: i64,
   team: Text,
@@ -165,6 +165,8 @@ impl Span {
 impl Project {
   const ID: Path<Project, i64> = Path::new(0);
   const ISSUES: Link<Project, Issue, Many> = Issue::PROJECT.back(0, "issues");
+  /// Its keys are found among the elements of a collection.
+  const LISTED: Link<Project, Issue, Many> = Issue::PROJECTS.back(1, "listed");
 }
 
 impl Issue {
@@ -200,6 +202,16 @@ impl Seat {
     0,
     "same",
     &[pair(Seat::SHIFT, Seat::SHIFT), pair(Seat::NO, Seat::NO)],
+  );
+  /// The second part may be null, and the last asks for memory.
+  const LATER: Link<Seat, Seat, Many> = Link::join(
+    1,
+    "later",
+    &[
+      pair(Seat::NO, Seat::NO),
+      pair(Seat::SHIFT.then(Shift::END), Seat::SHIFT.then(Shift::END)),
+      pair(Seat::ROOM, Seat::ROOM),
+    ],
   );
 }
 
@@ -355,7 +367,7 @@ impl Members for Project {
   const PARTS: Parts = Parts::new(
     "Project",
     &[Project::ID.named("id")],
-    &[Project::ISSUES.raw()],
+    &[Project::ISSUES.raw(), Project::LISTED.raw()],
   );
 }
 
@@ -368,7 +380,7 @@ impl Members for Seat {
       Seat::NO.named("no"),
       Seat::SHIFT.named("shift"),
     ],
-    &[Seat::SAME.raw()],
+    &[Seat::SAME.raw(), Seat::LATER.raw()],
   );
 }
 
@@ -435,9 +447,9 @@ impl Entity for Seat {
 }
 
 impl Entity for Sprint {
-  type Key = i64;
-  type KeyPaths = (Path<Sprint, i64>,);
-  const KEY: Self::KeyPaths = (Sprint::ID,);
+  type Key = (i64, Text);
+  type KeyPaths = (Path<Sprint, i64>, Path<Sprint, Text>);
+  const KEY: Self::KeyPaths = (Sprint::ID, Sprint::TEAM);
 }
 
 impl Entity for Issue {
@@ -934,6 +946,81 @@ fn the_last_node_is_counted_before_the_memory() {
   refused(Limit::Nodes, || one.and(two));
 }
 
+/// A gate says that it is more than a client may ask, before it asks for any memory.
+fn gated<E: Entity>(limit: Limit, request: impl Into<Request<E>>) {
+  let (settings, none, request) = (Settings::new(), Metered::granting(0), request.into());
+  let gate = Gate::untrusted(&settings);
+  let said = Heap::metered(&none, || gate.check(request).map(drop));
+  let said = format!("{said:?}");
+  assert!(
+    said.contains(&format!("which: {limit:?},")),
+    "{limit:?}: {said}"
+  );
+  assert_eq!(none.asked(), 0, "{limit:?}")
+}
+
+/// How much was said is known before anything is written, wherever in a filter it stands.
+#[test]
+fn what_a_gate_is_given_is_counted_before_the_memory() {
+  let text = |n: usize| Text("t".repeat(n).leak());
+  let (full, long) = (text(1 << 10), text((1 << 10) + 1));
+  let ids = |n: i64| Issue::ID.is_in(0..n);
+  let many = || Filter::all((0..128).map(|_| ids(1)));
+  gated(Limit::Nodes, many());
+  gated(Limit::Operands, Filter::all((0..6).map(|_| ids(100))));
+  gated(Limit::Bytes, one().or(Issue::TITLE.is_in([full; 16])));
+  gated(Limit::OperandBytes, one().or(Issue::TITLE.eq(long)));
+  gated(Limit::NumberBytes, one().or(Issue::WEIGHT.eq(Wide(129))));
+  gated(Limit::Items, one().or(ids(101)));
+  gated(Limit::Items, one().or(!Issue::SHIFT.is_in([DAY; 101])));
+  gated(Limit::Items, Request::<Issue>::by_ids(&[7; 101]));
+  gated(Limit::KeyBytes, Request::<Seat>::by_ids(&[(full, 1); 16]));
+  gated(Limit::OperandBytes, Request::<Seat>::by_id(&(long, 1)));
+  gated(
+    Limit::PageSize,
+    Request::<Issue>::list().take(Take::first(101)),
+  );
+  // where it names a key in a collection, that alone takes memory
+  let listed = || Request::targets(Project::LISTED, [&Project { id: 1 }]);
+  gated(Limit::Nodes, listed().filter(many()));
+  gated(Limit::PageSize, listed().take(Take::first(101)));
+}
+
+/// What the server adds is counted with all that it has added, and grows after that.
+#[test]
+fn a_scope_that_is_too_long_is_said_before_the_memory() {
+  let settings = Settings::new();
+  let made = |parts: Vec<Filter<Issue>>| {
+    let query = Gate::trusted(&settings).check(Filter::always()).unwrap();
+    let query = parts.into_iter().try_fold(query, Checked::narrow).unwrap();
+    // a copy has room for itself and for nothing more
+    query.copy_in(Global).unwrap()
+  };
+  let (most, each) = (Limit::TreeNodes.cap(), i64::from(Limit::Nodes.cap()));
+  let group = || Filter::all((1..each).map(|n| Issue::ID.eq(n)));
+  let nodes = made((0..i64::from(most) / each).map(|_| group()).collect());
+  let most = i64::from(Limit::Operands.cap());
+  let half = || Issue::ID.is_in(0..most / 2);
+  let operands = made(vec![half(), half()]);
+  let most = Limit::OperandBytes.cap();
+  let long = Text("t".repeat(most as usize).leak());
+  let texts = (0..Limit::Bytes.cap() / most).map(|_| Issue::TITLE.eq(long));
+  let bytes = made(vec![Filter::all(texts)]);
+  let full = [
+    (Limit::TreeNodes, nodes),
+    (Limit::Operands, operands),
+    (Limit::Bytes, bytes),
+  ];
+  for (limit, query) in full {
+    let one = Issue::ID.eq(1);
+    let small = Metered::up_to(1 << 10);
+    let said = Heap::metered(&small, || query.narrow(one).map(drop));
+    let said = format!("{said:?}");
+    assert!(said.contains(&format!("which: {limit:?},")), "{said}");
+    assert_eq!(small.refused(), 0)
+  }
+}
+
 #[test]
 fn a_page_that_is_too_long_is_said_before_the_memory() {
   let token = "t".repeat(1 << 10);
@@ -978,6 +1065,44 @@ fn a_single_key_is_measured_before_its_room() {
     assert!(said.contains("which: OperandBytes,"), "{said}");
     assert_eq!(few.refused(), 0)
   }
+}
+
+/// With memory it says that, and where the members of its key have room and the first part has none,
+/// it says no more than this.
+fn ended<T: Debug>(with_room: &str, make: impl Fn() -> T) {
+  let said = |memory: &Metered| format!("{:?}", Heap::metered(memory, &make));
+  let all = said(&Metered::granting_all());
+  assert!(all.contains(with_room), "{all}");
+  assert_eq!(said(&Metered::granting(1)), "Request(OutOfMemory)")
+}
+
+/// Once the memory has ended, what is given is counted and no longer measured. So nothing is said of
+/// a part that a null before it would leave unread.
+#[test]
+fn nothing_is_measured_after_the_memory_has_ended() {
+  let room = Text("t".repeat(Limit::OperandBytes.cap() as usize + 1).leak());
+  let seat = |end| Seat {
+    room,
+    no: 1,
+    shift: Shift { end, room, ..DAY },
+  };
+  let (null, long, too_long) = (seat(None), seat(Some(2)), "which: OperandBytes,");
+  // its parts are three members, or those of a whole composite
+  for relation in [Seat::LATER, Seat::SAME] {
+    ended("len: 0", || Request::targets(relation, [&null]));
+    ended(too_long, || Request::targets(relation, [&long]))
+  }
+  ended(too_long, || Request::<Sprint>::by_id(&(7, room)));
+  ended(too_long, || {
+    Request::by_rows([&Sprint { id: 7, team: room }])
+  });
+  // and no key after it
+  ended(too_long, || {
+    Request::<Seat>::by_ids(&[(LONG, 1), (room, 1)])
+  });
+  let none = Metered::granting(0);
+  let list = Heap::metered(&none, || Issue::TITLE.is_in([LONG, room]));
+  assert_eq!(format!("{list:?}"), "[no memory was left]")
 }
 
 /// Limbs on top that only repeat the sign ask for no room.

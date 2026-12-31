@@ -17,3 +17,5 @@
 - An enum whose catch-all holds a number is read in any ASCII case, like one without a catch-all.
 - A comparison of numbers takes at most 32 KiB of the stack, and the size of a number of any count of limbs does not overflow.
 - A name that a catch-all holds is a name, whatever it is: `"\0"` is refused no more where it stands in a row.
+- `Meta::id` gives a `MetaId`, which says whether two types are one and nothing else. A function that gives metadata is no longer public.
+- A gate checks a request: against its types, a policy, limits, and what a data source answers. No query is read before its guard is given.

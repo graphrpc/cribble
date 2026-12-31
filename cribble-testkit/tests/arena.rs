@@ -10,11 +10,15 @@
 //! case_a_row_of_another_composite: E0271, "`<Span as Row>::Of == Place`"
 //! case_ends_of_another_type: E0277, "this operand cannot be borrowed for `Utf8Vec`"
 //! case_rows_of_another_entity: E0271, "`<Project as Row>::Of == Issue`"
+//! case_no_guard: E0308, "expected `Checked<Issue>`, found `Checked<Issue, NeedsGuard<Viewer>>`"
+//! case_guard_twice: E0599, "no method named `guard`"
+//! case_guard_from_another_type: E0308, "expected `&Viewer`, found `&i64`"
+//! case_more_of_another_entity: E0308, "expected `Filter<Issue>`, found `Filter<Project>`"
 #![allow(dead_code, unexpected_cfgs)]
 
 use cribble::{enums::*, guard::*, ops, path::*, plan::Context, *};
 use cribble_testkit::memory::{
-  Arena, Heap, Metered, beside_the_heap as beside, whole_or_out_of_memory,
+  Arena, Heap, Metered, beside_the_heap as beside, whole_or_out_of_heap, whole_or_out_of_memory,
 };
 use packvec::Utf8Bytes;
 use std::{
@@ -426,6 +430,30 @@ fn program<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
   Ok((row, list, copy, named, again, guard))
 }
 
+/// It goes on: what a client asks is checked, gets its guard and what the server's own code adds, and
+/// moves to another memory.
+fn checked<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
+  let row = read(&a)?;
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let viewer = Viewer { tenant: 7 };
+  let list = || {
+    let [one, more @ ..] = asked(&row, a.clone());
+    let list = Request::list_in(a.clone())
+      .filter(one.and(Filter::any_in(more, a.clone())))
+      .take(Take::first(20));
+    let query = gate.check(list)?.guard(&viewer)?;
+    let query = query.narrow(Issue::TITLE.within(a.clone()).is_present())?;
+    let copy = query.copy_in(a.clone())?;
+    Ok::<_, Rejection>((query, copy))
+  };
+  let named = || {
+    let keys = Request::by_rows_in(&[IssueKey(OTHER), IssueKey(ID)], a.clone());
+    gate.check(keys)?.without_guard("a job of the service")
+  };
+  Ok((list(), named()))
+}
+
 #[test]
 fn a_program_in_an_arena_asks_the_heap_for_nothing() {
   let arena = Arena::new(1 << 16);
@@ -438,6 +466,21 @@ fn a_program_in_an_arena_asks_the_heap_for_nothing() {
 fn a_program_is_whole_or_out_of_memory() {
   let asked = whole_or_out_of_memory(|memory| beside(|| program(memory)));
   assert!(asked > 60, "{asked}");
+}
+
+#[test]
+fn a_query_in_an_arena_asks_the_heap_for_nothing() {
+  let arena = Arena::new(1 << 18);
+  let said = beside(|| checked(&arena));
+  assert_eq!(said, format!("{:?}", checked(Global)));
+  assert!(!said.contains("OutOfMemory"), "{said}");
+}
+
+#[test]
+fn a_query_is_whole_or_out_of_memory() {
+  let there = whole_or_out_of_memory(|memory| beside(|| checked(memory)));
+  let heap = whole_or_out_of_heap(|| checked(Global));
+  assert!(there > 100 && heap > 100, "{there} {heap}");
 }
 
 /// To pass an operand takes nothing, and to keep it takes what it does by value.
@@ -492,4 +535,25 @@ fn wrong() -> Filter<Issue> {
 #[cfg(case_rows_of_another_entity)]
 fn wrong(rows: &[Project]) -> Request<Issue> {
   Request::<Issue>::by_rows(rows)
+}
+
+/// What reads rows takes a query that has its guard.
+#[cfg(case_no_guard)]
+fn wrong(gate: Gate<'_>) -> Checked<Issue> {
+  gate.check(Issue::TENANT.eq(7)).unwrap()
+}
+
+#[cfg(case_guard_twice)]
+fn wrong(query: Checked<Issue>) {
+  let _ = query.guard(&Viewer { tenant: 7 });
+}
+
+#[cfg(case_guard_from_another_type)]
+fn wrong(query: Checked<Issue, NeedsGuard<Viewer>>) {
+  let _ = query.guard(&7_i64);
+}
+
+#[cfg(case_more_of_another_entity)]
+fn wrong(query: Checked<Issue>) {
+  let _ = query.narrow(Project::ID.eq(1));
 }

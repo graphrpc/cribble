@@ -1,6 +1,6 @@
 use super::*;
 use crate::{FieldPath, fixture::entities::*};
-use std::{boxed::Box, format};
+use std::{boxed::Box, collections::HashSet, format};
 
 #[test]
 fn a_row_gives_what_its_type_says() {
@@ -36,6 +36,10 @@ fn a_type_is_known_by_its_id_and_not_by_an_address() {
   let way = Steps::one(Hop::Relation(0));
   assert_eq!(FieldPath::new(here, way), FieldPath::new(there, way));
   assert_eq!(format!("{here:?}"), "Meta(\"Issue\")");
+  // the id itself, which does not show what it is made of
+  let ids = [here, there, Meta::of::<Project>()].map(Meta::id);
+  assert_eq!(HashSet::from(ids).len(), 2);
+  assert_eq!(format!("{:?}", ids[0]), "MetaId(..)");
 }
 
 #[test]
@@ -63,20 +67,20 @@ fn a_guard_is_made_from_its_own_context_alone() {
 #[test]
 fn a_walk_says_so_where_it_cannot_note_every_type() {
   let asked = core::cell::Cell::new(0);
-  let none = |_: &'static Meta| {
+  let none = |_: &'static Meta, _: bool| {
     asked.set(asked.get() + 1);
     false
   };
   // with the innermost they are 64, and then 65
-  let most = Meta::of::<SixtyThree<Place>>().any_within(none);
+  let most = Meta::of::<SixtyThree<Place>>().any_within(false, none);
   assert_eq!((most, asked.get()), (Some(false), 64));
   assert_eq!(
-    Meta::of::<Around<SixtyThree<Place>>>().any_within(none),
+    Meta::of::<Around<SixtyThree<Place>>>().any_within(false, none),
     None
   );
   // one that holds itself has an end
   asked.set(0);
-  assert_eq!(Meta::of::<Note>().any_within(none), Some(false));
+  assert_eq!(Meta::of::<Note>().any_within(false, none), Some(false));
   assert!(asked.get() < 9);
 }
 

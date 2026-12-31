@@ -133,6 +133,24 @@ impl Steps {
     self.join(Self::one(hop))
   }
 
+  /// The first `n` of them.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn first(self, n: usize) -> Self {
+    self
+      .iter()
+      .take(n)
+      .fold(Self::NONE, |at, hop| at.then(Self::one(hop)))
+  }
+
+  /// Those after the first `n`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn skip(self, n: usize) -> Self {
+    self
+      .iter()
+      .skip(n)
+      .fold(Self::NONE, |at, hop| at.then(Self::one(hop)))
+  }
+
   /// How many they are.
   pub const fn len(&self) -> usize {
     self.len as usize

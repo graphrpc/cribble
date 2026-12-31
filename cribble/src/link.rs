@@ -302,8 +302,9 @@ impl Meta {
     if self.restricts(m.policy()) {
       return Some(true);
     }
-    let any = |of: &'static Self| of.members().iter().any(|m| of.restricts(m.policy()));
-    m.inside().map_or(Some(false), |of| of.any_within(any))
+    let any = |of: &'static Self, _| of.members().iter().any(|m| of.restricts(m.policy()));
+    let inside = m.inside();
+    inside.map_or(Some(false), |of| of.any_within(false, any))
   }
 }
 

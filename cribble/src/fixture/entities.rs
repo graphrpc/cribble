@@ -565,6 +565,36 @@ impl User {
     Link::join(4, "towns", &[pair(User::TOWN, User::NAME)]);
 }
 
+// Its guard asks for a row of another guarded entity.
+members!(Memo: NeedsGuard<Viewer> {
+  0 ID id: i64 => i64, Never;
+  1 PROJECT_ID project_id: Option<i64> => i64, Maybe;
+  2 TEXT text: String => String, Never;
+} [Memo::PROJECT, Memo::BESIDE]);
+
+keyed!(Memo, i64, (ID: i64));
+
+impl Memo {
+  pub(crate) const PROJECT: Link<Memo, Project, One> =
+    Link::reference(0, "project", &[pair(Memo::PROJECT_ID, Project::KEY.0)]);
+  pub(crate) const BESIDE: Link<Memo, Memo, Many> =
+    Link::join(1, "beside", &[pair(Memo::PROJECT_ID, Memo::PROJECT_ID)]);
+}
+
+impl Guarded for Memo {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    match by.tenant {
+      // more than a filter may hold
+      i64::MIN => Memo::ID.is_in(0..),
+      // many rows behind one
+      i64::MAX => Memo::BESIDE.any(Memo::ID.eq(1)),
+      tenant => Memo::PROJECT.then(Project::TENANT).eq(tenant),
+    }
+  }
+}
+
 // Its guard asks nothing of the heap.
 members!(Sprint: NeedsGuard<Viewer> {
   0 ID id: i64 => i64, Never;
@@ -602,6 +632,15 @@ impl Label {
   pub(crate) const SPANS: Link<Label, Label, Many> =
     Link::join(3, "spans", &[pair(Label::SPAN, Label::SPAN)]).open();
 }
+
+// No guard, and a composite in it whose reference leads to a guarded entity. No path of it reaches
+// that one; a way without its type does.
+members!(Open: Ready {
+  0 ID id: i64 => i64, Never;
+  1 PLACE place: Option<Place> => Whole<Place>, Maybe;
+} []);
+
+keyed!(Open, i64, (ID: i64));
 
 // A key of a whole composite and of a member inside another.
 members!(Note: Ready {
@@ -672,6 +711,7 @@ members!(Strange: Ready {
   0 NO no: i64 => i64, Never;
   1 OF of: Loose => Whole<Loose>, Never;
   2 AT at: Shaky => Whole<Loose>, Never;
+  3 BY by: Option<Loose> => Whole<Loose>, Maybe;
 } [Strange::SAME]);
 
 keyed!(Strange, (i64, Loose, i64), (NO: i64, OF: Whole<Loose>, NO: i64));
@@ -681,12 +721,26 @@ impl Strange {
     Link::join(0, "same", &[pair(Strange::AT, Strange::AT)]);
 }
 
+// What lies in its one member is not marked, and the member is.
+members!(Shelf: Anywhere {
+  0 SPAN span: Span => Whole<Span>, Never, with_policy(PolicyWord::Restricted);
+} []);
+
+composites!(Shelf Equal);
+
 // A key of a composite that may break its word, of an enum, which may have no stored form, and of a
-// text.
+// text. One member follows from what is restricted two composites below.
 members!(Word: Ready {
   0 OF of: Loose => Whole<Loose>, Never;
   1 SIZE size: Size => Size, Never;
   2 TEXT text: String => String, Never;
+  3 SHELF shelf: Shelf => Whole<Shelf>, Never;
+  4 BEHIND behind: i64 => i64, Never, with_derived(&[3]);
+  5 SPAN span: Span => Whole<Span>, Never, with_policy(PolicyWord::Restricted);
+  6 LENGTH length: i64 => i64, Never, with_derived(&[5]);
+  7 SHIFT shift: Shift => Whole<Shift>, Never;
+  8 ABOUT about: IssueKey => Whole<IssueKey>, Never;
+  9 LETTERS letters: Vec<String> => List<String>, Never, with_derived(&[2]);
 } [Word::SAME, Word::ALIKE]);
 
 keyed!(Word, (Loose, Size, String), (OF: Whole<Loose>, SIZE: Size, TEXT: String));

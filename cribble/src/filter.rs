@@ -25,6 +25,8 @@ use std::{
 use vitrina::View;
 
 #[cfg(test)]
+pub(crate) mod some;
+#[cfg(test)]
 mod tests;
 
 /// The two ends of a range: its operands, the lower first, are those that are there.
@@ -32,7 +34,7 @@ pub(crate) type Edges = (Bound<()>, Bound<()>);
 
 /// What is said, in one flat list: each node stands after the nodes inside it, and `len` counts
 /// those. So a filter is dropped, cloned and joined to another by loops, at any depth.
-#[vitrina::variants(suffix = Said, view(view = none, skip(get)))]
+#[vitrina::variants(suffix = Said, view(view = none, get(by = copy, const)))]
 #[derive(Clone, Copy)]
 pub(crate) enum Said {
   /// Every one of the nodes inside. None: it holds for every row.
@@ -41,7 +43,8 @@ pub(crate) enum Said {
   Any { len: u32 },
   /// The nodes inside do not hold.
   Not { len: u32 },
-  /// A test on a value, in the plan's own words. Its operands are `count` from `first` on.
+  /// A test on a value, in the plan's own words. Its operands are `count` from `first` on. Those of a
+  /// list are so many `items`: one operand each, or one for each part of a whole composite.
   Test {
     on: Subject,
     op: Op,
@@ -50,13 +53,27 @@ pub(crate) enum Said {
     edges: Edges,
     first: u32,
     count: u32,
+    items: u32,
   },
   /// A collection or a relation, and a condition on what is there.
   Through { at: Steps, by: Quant, len: u32 },
 }
 
+impl Said {
+  /// How many nodes before it are inside it.
+  pub(crate) const fn len(&self) -> u32 {
+    match self {
+      Self::All(all) => all.len,
+      Self::Any(any) => any.len,
+      Self::Not(not) => not.len,
+      Self::Through(through) => through.len,
+      Self::Test(_) => 0,
+    }
+  }
+}
+
 /// What a test compares with.
-#[vitrina::variants(suffix = Given, view(view = none, skip(get)))]
+#[vitrina::variants(suffix = Given, view(view = none, get(by = copy, const)))]
 pub(crate) enum Given<A: Allocator = Global> {
   Value(Operand<A>),
   /// In a whole composite: this member is null.
@@ -166,6 +183,11 @@ impl<A: Allocator + Clone> Made<A> {
   /// The memory in which it lies.
   pub(crate) fn alloc(&self) -> A {
     self.nodes.allocator().clone()
+  }
+
+  /// Its nodes, its operands, and the bytes of these.
+  pub(crate) fn into_parts(self) -> (Vec<Said, A>, Vec<Given<A>, A>, usize) {
+    (self.nodes, self.operands, self.bytes)
   }
 
   /// Closed by that node, which stands behind all the others.
@@ -295,6 +317,7 @@ impl TestSaid {
       edges: (Bound::Unbounded, Bound::Unbounded),
       first: 0,
       count: 0,
+      items: 0,
     }
   }
 }
@@ -376,7 +399,7 @@ impl<A: Allocator + Clone> RawFilter<A> {
       folded,
       ..TestSaid::new(on, Op::In)
     };
-    Self::test(test, alloc, |out| {
+    Self::made(alloc, |out| {
       let least = of.size_hint().0;
       cap(least, Limit::Items)?;
       // a single one is measured before anything is asked for
@@ -394,7 +417,12 @@ impl<A: Allocator + Clone> RawFilter<A> {
       if let Err(Over::Memory) = done {
         counted(of, n, Limit::Items)?
       }
-      done
+      done?;
+      Ok(Said::Test(TestSaid {
+        count: out.operands.len() as u32,
+        items: n as u32,
+        ..test
+      }))
     })
   }
 
@@ -567,6 +595,7 @@ impl<A: Allocator> fmt::Debug for Made<A> {
           edges,
           first,
           count,
+          ..
         }) => {
           let not = if *negated { "not " } else { "" };
           let folded = if *folded { ", folded" } else { "" };

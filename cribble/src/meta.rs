@@ -6,9 +6,10 @@ use crate::{
   filter::RawFilter,
   guard::{Anywhere, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
   link::RawLink,
-  memory::Memory,
+  memory::{Memory, OutOfMemory},
   ops::{HasEq, HasOrd, OpsOnWhole},
   path::{Hop, Never, NullState, Path, Steps, Stored},
+  plan::Context,
   sealed::Sealed,
   shape::{Compared, Facts, ListKind, Shape},
 };
@@ -18,14 +19,14 @@ use core::{
   marker::PhantomData,
 };
 use cribble_model::{MAX_KEY_PARTS, NullPlace, PolicyWord, is_name};
-use std::alloc::Global;
+use std::alloc::{Allocator, Global};
 use vitrina::View;
 
 #[cfg(test)]
 mod tests;
 
 /// Gives a type's metadata. It is a function, so that two types can name each other.
-pub type MetaFn = fn() -> &'static Meta;
+pub(crate) type MetaFn = fn() -> &'static Meta;
 
 /// A member, as its type's metadata have it. [`Path::named`] makes it from the member's own path.
 #[derive(Clone, Copy, Debug, View)]
@@ -379,9 +380,20 @@ pub struct Meta {
   parts: Parts,
   /// The one thing that tells two types apart.
   #[view(get(by = copy, const))]
-  id: TypeId,
+  id: MetaId,
   #[view(skip(get))]
   standing: Standing,
+}
+
+/// Which type a [`Meta`] is of: two are equal if it is the same one. It is good for one run of the
+/// program, and not to be stored.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MetaId(TypeId);
+
+impl fmt::Debug for MetaId {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("MetaId(..)")
+  }
 }
 
 /// A type's metadata as a constant, checked.
@@ -390,7 +402,7 @@ struct Made<T>(PhantomData<T>);
 impl<T: Members> Made<T> {
   const META: &'static Meta = &Meta {
     parts: T::PARTS,
-    id: TypeId::of::<T>(),
+    id: MetaId(TypeId::of::<T>()),
     standing: <T::Guarding as Stands<T>>::STANDING,
   }
   .checked();
@@ -472,17 +484,26 @@ impl Meta {
     }
   }
 
-  /// Whether `f` holds for this type or for one of the composites in it, each asked once: one that
-  /// holds itself has no end. `None` where they are more than 64 types, which are not all asked.
-  pub(crate) fn any_within(&'static self, f: impl Fn(&'static Self) -> bool) -> Option<bool> {
-    let (mut all, mut len, mut next) = ([self; 64], 1, 0);
+  /// Whether `f` holds for this type or for one of the composites in it. It is told whether the type
+  /// lies beneath something restricted, and is asked once for either: one that holds itself has no
+  /// end. `None` where that is more than 64 times, and they are not all asked.
+  pub(crate) fn any_within(
+    &'static self,
+    restricted: bool,
+    f: impl Fn(&'static Self, bool) -> bool,
+  ) -> Option<bool> {
+    let (mut all, mut len, mut next) = ([(self, restricted); 64], 1, 0);
     while next < len {
-      if f(all[next]) {
+      let (of, restricted) = all[next];
+      if f(of, restricted) {
         return Some(true);
       }
-      for inside in all[next].members().iter().filter_map(MemberMeta::inside) {
-        if !all[..len].contains(&inside) {
-          *all.get_mut(len)? = inside;
+      for m in of.members() {
+        let one = (m.inside(), restricted || of.restricts(m.policy()));
+        if let (Some(inside), restricted) = one
+          && !all[..len].contains(&(inside, restricted))
+        {
+          *all.get_mut(len)? = (inside, restricted);
           len += 1
         }
       }
@@ -558,6 +579,13 @@ pub enum Standing {
 pub trait Stands<T>: Sealed {
   #[doc(hidden)]
   const STANDING: Standing;
+
+  /// The value from which a query's guards are made once more, in that memory. `None`: it is of
+  /// another type than this word's.
+  #[doc(hidden)]
+  fn again<A: Allocator>(_: &dyn Any, _: A) -> Result<Option<Context<A>>, OutOfMemory> {
+    Ok(None)
+  }
 }
 
 impl<T: Entity<Guarding = Ready>> Stands<T> for Ready {
@@ -568,6 +596,11 @@ impl<T: Guarded<By = By>, By: Clone + Send + Sync + 'static> Stands<T> for Needs
   const STANDING: Standing = rows::<T>(Some(|by, memory| {
     by.downcast_ref().map(|by| T::made(by, memory))
   }));
+
+  fn again<A: Allocator>(by: &dyn Any, alloc: A) -> Result<Option<Context<A>>, OutOfMemory> {
+    let by = by.downcast_ref::<By>();
+    by.map(|by| Context::new_in(by.clone(), alloc)).transpose()
+  }
 }
 
 impl<T: Composite> Stands<T> for Anywhere {

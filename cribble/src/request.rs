@@ -121,7 +121,7 @@ pub struct Take<'t> {
   #[view(get(rename = is_last, const))]
   last: bool,
   /// How many rows, if somebody said so.
-  #[view(get(const))]
+  #[view(option, get(by = copy, const), with(const, vis = pub(crate)), skip(ref, ref_mut))]
   size: Option<u32>,
   /// The token of the row after which the page starts.
   #[view(option, get(rename = after_token), with(rename = after), skip(ref, ref_mut))]
@@ -169,15 +169,24 @@ impl fmt::Debug for Take<'_> {
 pub struct KeyList<A: Allocator = Global> {
   /// The members. A composite stands here by its own.
   members: Vec<Steps, A>,
-  #[view(get(
-    rename = is_empty,
-    type = bool,
-    fn = Vec::is_empty,
-    doc = "Whether nothing is asked for.",
-  ))]
+  #[view(
+    get(
+      rename = is_empty,
+      type = bool,
+      fn = Vec::is_empty,
+      doc = "Whether nothing is asked for.",
+    ),
+    get(
+      name = values,
+      type = &[Operand<A>],
+      fn = Vec::as_slice,
+      vis = pub(crate),
+      doc = "Every part of every value.",
+    ),
+  )]
   values: Vec<Operand<A>, A>,
   /// How many bytes the values have.
-  #[view(skip(get))]
+  #[view(get(const, vis = pub(crate)))]
   bytes: usize,
 }
 
@@ -195,6 +204,14 @@ impl<A: Allocator> KeyList<A> {
 
   fn parts(&self) -> usize {
     self.members.len().max(1)
+  }
+
+  /// The memory in which it lies.
+  pub(crate) fn alloc(&self) -> A
+  where
+    A: Clone,
+  {
+    self.values.allocator().clone()
   }
 }
 
@@ -240,7 +257,7 @@ impl<A: Allocator + Clone> KeyList<A> {
   }
 
   /// The same in another memory.
-  fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<KeyList<B>, OutOfMemory> {
+  pub(crate) fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<KeyList<B>, OutOfMemory> {
     Ok(KeyList {
       members: copied(&self.members, |at| Ok(*at), alloc)?,
       values: copied(&self.values, |v| v.copy_in(alloc), alloc)?,
@@ -260,23 +277,19 @@ impl<A: Allocator + Clone> KeyList<A> {
     whole.map(drop)
   }
 
-  /// Counts a part, if it may stand here. It is asked before the memory for it.
-  fn count(&mut self, v: ValueRef<'_>, sum: Sum) -> Result<(), Over> {
+  /// Adds a part, if it may stand here: that is asked before the memory for it. Of keys that are
+  /// named, the first gets the room of one key, so a single one is measured before anything is asked
+  /// for it.
+  fn put(&mut self, v: ValueRef<'_>, sum: Sum) -> Result<(), Over> {
     self.bytes += measured(v)?;
-    match sum {
-      Sum::Now => cap(self.bytes, Limit::KeyBytes),
-      Sum::Once => Ok(()),
-    }
-  }
-
-  /// Keeps a part that was counted. Of keys that are named, the first gets the room of one key: so
-  /// a single one is measured before anything is asked for it.
-  fn keep(&mut self, v: ValueRef<'_>, sum: Sum) -> Result<(), OutOfMemory> {
-    if matches!(sum, Sum::Now) && self.values.capacity() == 0 {
-      self.values.room(self.parts())?
+    if let Sum::Now = sum {
+      cap(self.bytes, Limit::KeyBytes)?;
+      if self.values.capacity() == 0 {
+        self.values.room(self.parts())?
+      }
     }
     let v = Operand::keep(v, self.values.allocator())?;
-    self.values.give(v)
+    Ok(self.values.give(v)?)
   }
 
   /// Keeps the first of each value that stands here more than once, and holds what is left to its
@@ -314,7 +327,8 @@ enum Sum {
 
 /// Adds what stands at a member of that type, or each member of a whole composite there, in the
 /// order in which `KeyList::new` names them. `false`: a part is null, or is not what its type says,
-/// and so meets nothing, and nothing is said of the parts after it.
+/// and so meets nothing. Nothing is said of the parts after that one, nor after one for which there
+/// was no memory: a null among them would leave the key out.
 fn spread<A: Allocator + Clone>(
   of: &'static Meta,
   at: Steps,
@@ -322,31 +336,24 @@ fn spread<A: Allocator + Clone>(
   out: &mut KeyList<A>,
   sum: Sum,
 ) -> Result<bool, Rejection> {
-  let (mut whole, mut done) = (true, Ok(()));
-  let mut put = |below: Steps, m: &'static MemberMeta| match (value.at(below), m.inside()) {
-    _ if !whole => false,
-    (Cell::Row(_), Some(_)) => true,
-    (Cell::Value(v), None) if m.kind() == Some(v.kind()) => {
-      let fits = match m.lacks_form(v) {
+  let mut said = Ok(true);
+  let mut put = |below: Steps, m: &'static MemberMeta| {
+    if !matches!(said, Ok(true)) {
+      return false;
+    }
+    said = match (value.at(below), m.inside()) {
+      (Cell::Row(_), Some(_)) => return true,
+      (Cell::Value(v), None) if m.kind() == Some(v.kind()) => match m.lacks_form(v) {
         Some(name) => Err(Rejection::Unstorable(UnstorableRejection::new(
           FieldPath::new(of, at.join(below).unwrap_or(at)),
           name,
           None,
         ))),
-        None => out.count(v, sum).map_err(Rejection::from),
-      };
-      done = match (done, fits) {
-        (Ok(()), Ok(())) => out.keep(v, sum).map_err(Rejection::from),
-        // of two reasons the one that is not the memory's is said
-        (Ok(()) | Err(Rejection::OutOfMemory), Err(why)) => Err(why),
-        (done, _) => done,
-      };
-      false
-    }
-    _ => {
-      whole = false;
-      false
-    }
+        None => out.put(v, sum).map(|()| true).map_err(Rejection::from),
+      },
+      _ => Ok(false),
+    };
+    false
   };
   let Some(m) = member(of, at) else {
     return Ok(false);
@@ -357,20 +364,7 @@ fn spread<A: Allocator + Clone>(
   {
     return Err(Rejection::over(Limit::Steps));
   }
-  done.map(|()| whole)
-}
-
-/// A key has several members: where the memory ends at one, the next is looked at nevertheless, for
-/// what has nothing to do with memory is said before the lack of it.
-fn also(
-  said: Result<bool, Rejection>,
-  next: impl FnOnce() -> Result<bool, Rejection>,
-) -> Result<bool, Rejection> {
-  match said {
-    Ok(true) => next(),
-    Err(Rejection::OutOfMemory) => next().and(said),
-    _ => said,
-  }
+  said
 }
 
 /// What is asked of an entity: the rows that meet a condition, or that are named by their keys;
@@ -383,7 +377,7 @@ fn also(
 #[view(view = none, skip(get))]
 pub struct Request<E, A: Allocator = Global> {
   /// What is asked, or why it cannot be.
-  #[view(into(vis = pub(crate), attrs(cfg(test))))]
+  #[view(into(vis = pub(crate)))]
   asked: Result<Asked<E, A>, Rejection>,
 }
 
@@ -405,8 +399,26 @@ pub(crate) struct Asked<E, A: Allocator = Global> {
 
 impl<E, A: Allocator + Clone> Asked<E, A> {
   /// The memory in which it was begun. A condition that was joined to it may lie in another.
-  fn alloc(&self) -> A {
+  pub(crate) fn alloc(&self) -> A {
     self.order.allocator().clone()
+  }
+
+  /// The first thing in it that this version does not answer yet.
+  pub(crate) fn unanswered(&self) -> Option<&'static str> {
+    if !self.order.is_empty() {
+      Some("an order")
+    } else if self.after.is_some() || self.before.is_some() {
+      Some("a page token")
+    } else if !self.with.is_empty() {
+      Some("a member beyond a reference")
+    } else {
+      None
+    }
+  }
+
+  /// The condition, the rows that are named, and the page.
+  pub(crate) fn into_parts(self) -> (Made<A>, Option<KeyList<A>>, Take<'static>) {
+    (self.filter, self.keys, self.take)
   }
 
   fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Asked<E, B>, OutOfMemory> {
@@ -622,8 +634,8 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     Self::keyed(keys, alloc, |key, of, list| {
       let (mut parts, mut said) = (of.key().iter(), Ok(true));
       E::KeyPaths::each(key, &mut |part| {
-        if let Some(at) = parts.next() {
-          said = also(said, || spread(of, *at, part, list, Sum::Now))
+        if let (Some(at), Ok(true)) = (parts.next(), said) {
+          said = spread(of, *at, part, list, Sum::Now)
         }
       });
       said
@@ -636,15 +648,13 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     alloc: A,
   ) -> Self {
     Self::keyed(rows, alloc, |row, of, list| {
-      of.key().iter().fold(Ok(true), |said, at| {
-        also(said, || {
-          if spread(of, *at, Cell::Row(row).at(*at), list, Sum::Now)? {
-            return Ok(true);
-          }
+      for at in of.key() {
+        if !spread(of, *at, Cell::Row(row).at(*at), list, Sum::Now)? {
           let null = NullRejection::new(FieldPath::new(of, *at), Some(Ask::In));
-          Err(Rejection::Null(null))
-        })
-      })
+          return Err(Rejection::Null(null));
+        }
+      }
+      Ok(true)
     })
   }
 
@@ -700,10 +710,12 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
             return true;
           }
           done = list.add(|list| {
-            let parts = here.members().zip(here.below());
-            parts.fold(Ok(true), |said, (at, below)| {
-              also(said, || spread(from, at, cell.at(below), list, Sum::Once))
-            })
+            for (at, below) in here.members().zip(here.below()) {
+              if !spread(from, at, cell.at(below), list, Sum::Once)? {
+                return Ok(false);
+              }
+            }
+            Ok(true)
           });
           // many rows may name one: the list has at most twice the different keys, and a few, and
           // twice their bytes

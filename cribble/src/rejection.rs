@@ -90,7 +90,7 @@ impl fmt::Display for TokenFault {
 
 /// Why a question is not asked. It names the member, what was wanted and the way out, and it may go
 /// to whoever asked: it shows no value but the number of one that an enum does not know.
-#[vitrina::variants(suffix = Rejection, view(get(const)))]
+#[vitrina::variants(suffix = Rejection, view(new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, View)]
 #[non_exhaustive]
 pub enum Rejection {
@@ -100,7 +100,6 @@ pub enum Rejection {
     field: FieldPath,
   },
   /// A null where a value is needed.
-  #[variant(view(new(const, vis = pub(crate)), get(const)))]
   Null {
     /// The member or the relation.
     field: FieldPath,
@@ -117,7 +116,6 @@ pub enum Rejection {
     why: BadValue,
   },
   /// An enum's value that no column of its holds: it is stored by name, and has none here.
-  #[variant(view(new(const, vis = pub(crate)), get(const)))]
   Unstorable {
     /// The member or the relation.
     field: FieldPath,
@@ -192,7 +190,6 @@ pub enum Rejection {
   /// A page token that is none here.
   Token(TokenFault),
   /// The rows of a guarded entity would be read without its guard.
-  #[variant(view(new(const, vis = pub(crate)), get(const)))]
   NoGuard {
     /// The entity.
     of: &'static Meta,
@@ -222,7 +219,6 @@ pub enum Rejection {
     field: FieldPath,
   },
   /// One value is wanted, and this leads to many.
-  #[variant(view(new(const, vis = pub(crate)), get(const)))]
   NotOne {
     /// The member or the relation.
     field: FieldPath,
@@ -261,7 +257,6 @@ impl Rejection {
 
   /// An operand that is no value of its member's type. Where only the memory had no room for it, that
   /// is said: it is no fault of whoever asked.
-  #[cfg(test)]
   pub(crate) fn operand(field: FieldPath, ask: Option<Ask>, why: BadValue) -> Self {
     match why {
       BadValue::OutOfMemory => Self::OutOfMemory,

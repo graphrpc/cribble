@@ -22,8 +22,15 @@ use std::{
 };
 use vitrina::View;
 
+mod check;
+mod copy;
+mod guards;
 #[cfg(test)]
 mod tests;
+mod weigh;
+#[cfg(test)]
+pub(crate) mod world;
+mod write;
 
 /// One node of a tree that lies flat: each stands before the nodes inside it, and those are as
 /// many as it says.
@@ -122,7 +129,8 @@ pub struct Each {
 }
 
 /// A condition on the rows of a relation. The guard of those rows is not among its nodes:
-/// [`Guards::of`] has it.
+/// [`Guards::of`] has it. In a guard's own tree nobody asks for one: a guard reads rows as they are,
+/// whether `Guards::of` has an entry for them or not.
 #[derive(Clone, Debug, View)]
 #[view(view = none, get(const))]
 pub struct Related {
@@ -168,7 +176,9 @@ impl<A: Allocator> Tree<A> {
     &self,
     of: &Keys,
   ) -> impl ExactSizeIterator<Item = impl ExactSizeIterator<Item = ValueRef<'_>>> {
-    let keys = self.some(&of.operands).chunks_exact(of.members.len());
+    let keys = self
+      .some(&of.operands)
+      .chunks_exact(of.members.len().max(1));
     keys.map(|key| key.iter().map(Operand::get))
   }
 
@@ -272,8 +282,8 @@ impl<T: Clone + Send + Sync + 'static, A: Allocator> Kept<A> for [T; 1] {
   }
 }
 
-/// The guards of a query: one entry for each guarded entity whose rows any part of it reads, the
-/// entity that is asked for first.
+/// The guards of a query: one entry for each guarded entity whose rows its scope or its filter reads,
+/// the entity that is asked for first. What only a guard reads has none.
 #[derive(Clone, Debug, View)]
 pub struct Guards<A: Allocator = Global> {
   #[view(skip(get))]
@@ -329,7 +339,7 @@ impl<A: Allocator> Copy for Guard<'_, A> {}
 
 impl<A: Allocator> Guards<A> {
   /// The guard of an entity. Whoever reads its rows asks here and nowhere else, before any row is
-  /// looked at and before any text is written.
+  /// looked at and before any text is written; but for a guard, which reads rows as they are.
   ///
   /// A guarded entity without an entry is an error: its guard was left out. So is one whose guard
   /// says nothing: a guard that lets every row pass says so, by a node.
@@ -448,9 +458,13 @@ pub struct Seek<A: Allocator = Global> {
 pub struct Plan<A: Allocator = Global> {
   /// The entity that is asked for.
   meta: &'static Meta,
-  /// The relations that any part passes, each once. A relation is named by its place here.
+  /// The relations that any part passes, each once. A relation is named by its place here. One may
+  /// stand here that no part passes any more.
   #[view(get(const = false))]
   links: Vec<Reach, A>,
+  // how often the work of what comes later counts for each scope to many around it
+  #[view(skip(get))]
+  factor: u32,
   /// What the guards are made from.
   by: By<A>,
   /// The guards.

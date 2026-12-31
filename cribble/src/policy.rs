@@ -7,7 +7,7 @@ use vitrina::View;
 mod tests;
 
 /// What a member or a relation is asked for.
-#[vitrina::variants(suffix = Use, view(view = copy, get(const)))]
+#[vitrina::variants(suffix = Use, view(view = copy, new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
 #[view(view = copy)]
 #[non_exhaustive]
