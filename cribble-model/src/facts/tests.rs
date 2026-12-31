@@ -104,76 +104,12 @@ fn a_twin_is_its_input_with_the_tests_on_null_in_front() {
 }
 
 #[test]
-fn the_fields_are_those_of_the_table() {
-  let wire = |name: &str| {
-    inputs()
-      .iter()
-      .find(|i| i.name() == name)
-      .unwrap()
-      .fields()
-      .map(InputField::wire)
-      .collect::<Vec<_>>()
-      .join(" ")
-  };
-  assert_eq!(wire("Equal"), "eq ne in notIn");
-  assert_eq!(wire("Ordered"), "eq ne in notIn lt le gt ge");
-  assert_eq!(
-    wire("Textual"),
-    "eq ne in notIn lt le gt ge startsWith endsWith contains asciiCi"
-  );
-  assert_eq!(
-    wire("Matching"),
-    "eq ne in notIn lt le gt ge startsWith endsWith contains asciiCi matches"
-  );
-  assert_eq!(wire("Flags"), "eq ne in notIn hasAll hasAny hasNone");
-  assert_eq!(wire("Stretch"), "overlaps encloses enclosedBy");
-  assert_eq!(wire("Each"), "any all none isEmpty count");
-  assert_eq!(
-    wire("Items"),
-    "has hasAll hasAny withinSet any all none isEmpty count"
-  );
-  assert_eq!(wire("To"), "is isFound");
-  assert_eq!(wire("Span"), "start end");
-  assert_eq!(
-    wire("TextualOrNull"),
-    "isNull differsFrom eq ne in notIn lt le gt ge startsWith endsWith contains asciiCi"
-  );
-  assert_eq!(
-    wire("ItemsOrNull"),
-    "isNull has hasAll hasAny withinSet any all none isEmpty count"
-  );
+fn only_a_range_has_fields_that_are_always_there() {
   assert!(
     inputs()
       .iter()
       .flat_map(Input::fields)
       .all(|f| f.needed() == (f.wire() == "start" || f.wire() == "end"))
-  );
-  // the one place where two inputs give one field another meaning: a mask, and a list of elements
-  let of = |i: &str, f: &str| {
-    inputs()
-      .iter()
-      .find(|x| x.name() == i)
-      .unwrap()
-      .fields()
-      .find(|x| x.rust() == f)
-      .unwrap()
-      .of()
-  };
-  assert_eq!(
-    (
-      of("Flags", "has_all"),
-      of("Items", "has_all"),
-      of("Items", "any"),
-      of("Each", "any")
-    ),
-    (Of::Param(0), Of::List(0), Of::Param(1), Of::Param(0))
-  );
-  assert_eq!(
-    (of("Each", "count"), of("Stretch", "overlaps")),
-    (
-      Of::Shared(SharedOf::new("Ordered", &[Of::Int])),
-      Of::Shared(SharedOf::new("Span", &[Of::Param(0)]))
-    )
   );
 }
 
@@ -215,54 +151,44 @@ fn a_name_on_the_wire_is_the_rust_name_in_camel_case() {
   );
 }
 
+/// Whoever writes an input to a wire gives each operator its word or a number there. A line that
+/// changes here, or goes, breaks what others have stored or sent. A new one may come.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
-fn a_schema_text_comes_from_the_facts() {
+fn an_operator_stays_what_it_is() {
   use std::{borrow::ToOwned, format, string::String};
 
-  fn text(of: Of, params: &[&str], needed: bool) -> String {
-    let t = match of {
-      Of::Param(n) => params[n as usize].to_owned(),
-      Of::List(n) => format!("[{}!]", params[n as usize]),
+  fn text(of: Of, params: &[&str]) -> String {
+    match of {
+      Of::Param(n) => params[usize::from(n)].to_owned(),
+      Of::List(n) => format!("[{}!]", params[usize::from(n)]),
       Of::Text => "String".into(),
       Of::Flag => "Boolean".into(),
       Of::Int => "Int".into(),
-      Of::Shared(SharedOf { name, args }) => format!(
-        "{name}<{}>",
-        args
-          .iter()
-          .map(|a| text(*a, params, false))
-          .collect::<Vec<_>>()
-          .join(", ")
-      ),
-    };
-    if needed { format!("{t}!") } else { t }
+      Of::Shared(SharedOf { name, args }) => {
+        let args: Vec<_> = args.iter().map(|a| text(*a, params)).collect();
+        format!("{name}<{}>", args.join(", "))
+      }
+    }
   }
-  let print = |name: &str| {
-    let i = inputs().iter().find(|i| i.name() == name).unwrap();
-    format!(
-      "input {}<{}> {{ {} }}",
-      i.name(),
-      i.params().join(", "),
-      i.fields()
-        .map(|f| format!("{}: {}", f.wire(), text(f.of(), i.params(), f.needed())))
-        .collect::<Vec<_>>()
-        .join(", ")
-    )
-  };
-  assert_eq!(
-    print("Equal"),
-    "input Equal<T> { eq: T, ne: T, in: [T!], notIn: [T!] }"
-  );
-  assert_eq!(print("Span"), "input Span<T> { start: T!, end: T! }");
-  assert_eq!(
-    print("Each"),
-    "input Each<F> { any: F, all: F, none: F, isEmpty: Boolean, count: Ordered<Int> }"
-  );
-  assert_eq!(
-    print("StretchOrNull"),
-    "input StretchOrNull<T> { isNull: Boolean, overlaps: Span<T>, encloses: Span<T>, enclosedBy: Span<T> }"
-  );
+  let mut said = String::new();
+  for i in inputs() {
+    said += &format!("{}<{}>\n", i.name(), i.params().join(", "));
+    for f in i.fields() {
+      let must = if f.needed() { "!" } else { "" };
+      said += &format!("  {}: {}{must}\n", f.wire(), text(f.of(), i.params()));
+    }
+  }
+  for word in WORDS {
+    let values: Vec<_> = word.values().iter().map(|(_, wire)| *wire).collect();
+    said += &format!("{} = {}\n", word.name(), values.join(" | "))
+  }
+  let there: Vec<_> = include_str!("inputs.txt").lines().collect();
+  assert_eq!(said.lines().collect::<Vec<_>>(), there)
+}
+
+#[test]
+fn what_a_field_holds_can_be_asked_for() {
   assert!(Of::Param(1).is_param() && Of::List(2).is_list() && Of::Text.is_text());
   assert_eq!(Of::Param(1).unwrap_param(), 1);
   assert_eq!(Of::Text.try_unwrap_param(), Err(Of::Text));

@@ -8,3 +8,4 @@
 - The model of a type over one other and of a set of flags: `NewtypeModel`, `Flag`. An enum says how it is compared, and which parameter names its memory.
 - An enum with numbers says how it is stored, as one with a catch-all does. No two names differ in case alone where an input may write them in any case. An earlier name is nobody else's name or earlier name.
 - A member and a relation have a documentation, and a constant's name comes from one rule, `constant`. An entity and a composite may name their memory, and a composite says by `Ops` what it may be asked as a whole.
+- An operator of an input keeps its name, its name on the wire and its type.

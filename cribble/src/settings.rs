@@ -19,7 +19,12 @@ pub enum NullOrder {
   First,
   /// Last, in both directions.
   Last,
-  /// Nowhere: a sort on a member that may be null has to say.
+  /// Nowhere: a sort by what may be null has to say it. The member says it for every order, the key
+  /// for its own, and a client where the member leaves it to clients.
+  ///
+  /// A member beyond a reference is null in a row whose reference leads to none, even one that is
+  /// never null in a row of its own. Of such a one the key alone can say it, and so the service does,
+  /// for what its clients sort by too: `Issue::PROJECT.then(Project::NAME).asc().nulls_last()`.
   Explicit,
 }
 

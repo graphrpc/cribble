@@ -1,6 +1,6 @@
 //! Conditions: what a caller says of an entity's rows, or of the elements of a collection.
 use crate::{
-  Cell, Limit, OutOfMemory, Row, Scalar, ValueRef,
+  Ask, Cell, Limit, OutOfMemory, Row, Scalar, Use, ValueRef,
   guard::ReachedFrom,
   link::{Link, ToMany, ToOne},
   memory::{Room, copied},
@@ -24,6 +24,7 @@ use std::{
 };
 use vitrina::View;
 
+pub(crate) mod read;
 #[cfg(test)]
 pub(crate) mod some;
 #[cfg(test)]
@@ -57,6 +58,44 @@ pub(crate) enum Said {
   },
   /// A collection or a relation, and a condition on what is there.
   Through { at: Steps, by: Quant, len: u32 },
+  /// What a client wrote at that way and may not. It stands where the condition would, so that the
+  /// policy is asked for the way first, by the same use.
+  Wrong {
+    at: Steps,
+    usage: Option<Use>,
+    fault: Fault,
+  },
+}
+
+/// What is wrong with something that a client wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+  /// A null for that operator, or for the whole of what stands there.
+  Null(Option<Ask>),
+  /// That operator does not fold, and stands beside `asciiCi`.
+  Unfolded(Ask),
+  /// Nothing here has the name that was written.
+  Unknown,
+}
+
+impl Fault {
+  /// Whether it stands at an operator that reads its text without the case where it is asked to.
+  const fn folds(self) -> bool {
+    let Self::Null(Some(ask)) = self else {
+      return false;
+    };
+    matches!(
+      ask,
+      Ask::Eq
+        | Ask::Ne
+        | Ask::In
+        | Ask::NotIn
+        | Ask::DiffersFrom
+        | Ask::StartsWith
+        | Ask::EndsWith
+        | Ask::Contains
+    )
+  }
 }
 
 impl Said {
@@ -67,7 +106,7 @@ impl Said {
       Self::Any(any) => any.len,
       Self::Not(not) => not.len,
       Self::Through(through) => through.len,
-      Self::Test(_) => 0,
+      Self::Test(_) | Self::Wrong(_) => 0,
     }
   }
 }
@@ -180,6 +219,15 @@ pub(crate) struct Made<A: Allocator = Global> {
 const _: () = assert!(size_of::<Said>() <= 40, "a filter is a list of these");
 
 impl<A: Allocator + Clone> Made<A> {
+  /// Nothing yet, and so no filter.
+  fn nothing(alloc: A) -> Self {
+    Self {
+      nodes: Vec::new_in(alloc.clone()),
+      operands: Vec::new_in(alloc),
+      bytes: 0,
+    }
+  }
+
   /// The memory in which it lies.
   pub(crate) fn alloc(&self) -> A {
     self.nodes.allocator().clone()
@@ -188,13 +236,6 @@ impl<A: Allocator + Clone> Made<A> {
   /// Its nodes, its operands, and the bytes of these.
   pub(crate) fn into_parts(self) -> (Vec<Said, A>, Vec<Given<A>, A>, usize) {
     (self.nodes, self.operands, self.bytes)
-  }
-
-  /// Closed by that node, which stands behind all the others.
-  fn closed(mut self, last: Said) -> Result<Self, Over> {
-    cap(self.nodes.len() + 1, Limit::Nodes)?;
-    self.nodes.give(last)?;
-    Ok(self)
   }
 
   /// The same in another memory.
@@ -296,6 +337,176 @@ impl<A: Allocator + Clone> Made<A> {
   }
 }
 
+/// What adds a node to those that are there. One that has others inside takes in all from a place on.
+impl<A: Allocator + Clone> Made<A> {
+  fn node(&mut self, node: Said) -> Result<(), Over> {
+    cap(self.nodes.len() + 1, Limit::Nodes)?;
+    Ok(self.nodes.give(node)?)
+  }
+
+  /// `f` gathers the operands.
+  fn test(
+    &mut self,
+    test: TestSaid,
+    f: impl FnOnce(&mut Self) -> Result<(), Over>,
+  ) -> Result<(), Over> {
+    let first = self.operands.len();
+    f(self)?;
+    self.node(Said::Test(TestSaid {
+      first: first as u32,
+      count: (self.operands.len() - first) as u32,
+      ..test
+    }))
+  }
+
+  fn null(&mut self, on: Subject, negated: bool) -> Result<(), Over> {
+    let test = TestSaid::new(on, Op::Null);
+    self.test(TestSaid { negated, ..test }, |_| Ok(()))
+  }
+
+  fn bits<K: Scalar>(
+    &mut self,
+    on: Subject,
+    op: Op,
+    mask: &K::Value,
+    negated: bool,
+  ) -> Result<(), Over> {
+    let test = TestSaid::new(on, op);
+    self.test(TestSaid { negated, ..test }, |out| {
+      out.give::<K>(mask, false)
+    })
+  }
+
+  fn list<S: Compared>(
+    &mut self,
+    on: Subject,
+    of: impl IntoIterator<Item = S::Operand>,
+    folded: bool,
+    negated: bool,
+  ) -> Result<(), Over> {
+    let (mut of, mut n) = (of.into_iter(), 0);
+    let (first, least) = (self.operands.len(), of.size_hint().0);
+    cap(least, Limit::Items)?;
+    // a single one is measured before anything is asked for
+    let room = match least {
+      0 | 1 => Ok(()),
+      _ if first == 0 => self.operands.room(least),
+      // behind other lists it grows as any list does, or each of them would move all before it
+      _ => self.operands.try_reserve(least).map_err(|_| OutOfMemory),
+    };
+    let done = room.map_err(Over::from).and_then(|()| {
+      of.try_for_each(|v| {
+        n += 1;
+        cap(n, Limit::Items)?;
+        self.give::<S>(&v, folded)
+      })
+    });
+    if let Err(Over::Memory) = done {
+      counted(of, n, Limit::Items)?
+    }
+    done?;
+    self.node(Said::Test(TestSaid {
+      negated,
+      folded,
+      first: first as u32,
+      count: (self.operands.len() - first) as u32,
+      items: n as u32,
+      ..TestSaid::new(on, Op::In)
+    }))
+  }
+
+  fn range<K: Scalar>(
+    &mut self,
+    on: Subject,
+    low: Bound<&K::Value>,
+    high: Bound<&K::Value>,
+  ) -> Result<(), Over> {
+    let test = TestSaid {
+      edges: (low.map(|_| ()), high.map(|_| ())),
+      ..TestSaid::new(on, Op::Range)
+    };
+    self.test(test, |out| {
+      let mut given = Ok(());
+      for v in [low, high] {
+        if let Bound::Included(v) | Bound::Excluded(v) = v {
+          given = Over::both(given, || out.give::<K>(v, false))
+        }
+      }
+      given
+    })
+  }
+
+  /// The texts that begin with `p`: from that on, up to the first after all of them.
+  fn starts(&mut self, on: Subject, p: &str, folded: bool) -> Result<(), Over> {
+    let next = after(p, folded);
+    let high = next.map_or(Bound::Unbounded, |_| Bound::Excluded(()));
+    let test = TestSaid {
+      folded,
+      edges: (Bound::Included(()), high),
+      ..TestSaid::new(on, Op::Range)
+    };
+    self.test(test, |out| {
+      let len = next.map_or(0, |(same, next)| same.len() + next.len_utf8());
+      cap(len, Limit::OperandBytes)?;
+      out.keep(ValueRef::Text(p), folded)?;
+      let Some((same, next)) = next else {
+        return Ok(());
+      };
+      let alloc = out.alloc();
+      out.put(len, || {
+        let end = Utf8BytesMut::try_with_capacity_in(len, alloc);
+        let mut end = end.map_err(|_| OutOfMemory)?;
+        end.push_str(same);
+        if folded {
+          end.as_mut_str().make_ascii_lowercase()
+        }
+        // the letter after `@` is `A`, and is not folded
+        end.push(next);
+        Ok(Given::Value(Operand::Text(end)))
+      })
+    })
+  }
+
+  /// A text that stands in a value, or at its end.
+  fn text(&mut self, on: Subject, op: Op, needle: &str, folded: bool) -> Result<(), Over> {
+    let test = TestSaid::new(on, op);
+    self.test(TestSaid { folded, ..test }, |out| {
+      out.keep(ValueRef::Text(needle), folded)
+    })
+  }
+
+  fn close(&mut self, from: usize, head: impl FnOnce(u32) -> Said) -> Result<(), Over> {
+    self.node(head((self.nodes.len() - from) as u32))
+  }
+
+  fn group(&mut self, from: usize, any: bool) -> Result<(), Over> {
+    self.close(from, |len| {
+      if any {
+        Said::Any(AnySaid { len })
+      } else {
+        Said::All(AllSaid { len })
+      }
+    })
+  }
+
+  /// `from` begins one node, which takes in the rest.
+  fn not(&mut self, from: usize) -> Result<(), Over> {
+    match self.nodes.pop_if(|last| matches!(last, Said::Not(_))) {
+      Some(_) => Ok(()),
+      None => self.close(from, |len| Said::Not(NotSaid { len })),
+    }
+  }
+
+  fn through(&mut self, from: usize, at: Steps, by: Quant) -> Result<(), Over> {
+    self.close(from, |len| Said::Through(ThroughSaid { at, by, len }))
+  }
+
+  /// There is a visible row.
+  fn found(&mut self, at: Steps) -> Result<(), Over> {
+    self.through(self.nodes.len(), at, Quant::Found)
+  }
+}
+
 /// Where there is no room for the copy, the copy says so.
 impl<A: Allocator + Clone> Clone for RawFilter<A> {
   fn clone(&self) -> Self {
@@ -346,44 +557,23 @@ impl<A: Allocator + Clone> RawFilter<A> {
     Self::group([self, other], any, alloc)
   }
 
-  /// `f` gathers all but the last node, and gives that one.
-  fn made(alloc: A, f: impl FnOnce(&mut Made<A>) -> Result<Said, Over>) -> Self {
-    let mut out = Made {
-      nodes: Vec::new_in(alloc.clone()),
-      operands: Vec::new_in(alloc),
-      bytes: 0,
-    };
-    let last = f(&mut out);
-    Self(last.and_then(|last| out.closed(last)))
+  /// `f` adds what it says.
+  fn by(alloc: A, f: impl FnOnce(&mut Made<A>) -> Result<(), Over>) -> Self {
+    let mut out = Made::nothing(alloc);
+    Self(f(&mut out).map(|()| out))
   }
 
-  /// Closed by a node that has all the others inside.
-  fn closed(self, head: impl FnOnce(u32) -> Said) -> Self {
-    Self(self.0.and_then(|made| {
-      let len = made.nodes.len() as u32;
-      made.closed(head(len))
-    }))
-  }
-
-  /// `f` gathers the operands.
-  fn test(test: TestSaid, alloc: A, f: impl FnOnce(&mut Made<A>) -> Result<(), Over>) -> Self {
-    Self::made(alloc, |out| {
-      f(out)?;
-      let count = out.operands.len() as u32;
-      Ok(Said::Test(TestSaid { count, ..test }))
-    })
+  /// The same, closed by what `f` adds.
+  fn then(self, f: impl FnOnce(&mut Made<A>) -> Result<(), Over>) -> Self {
+    Self(self.0.and_then(|mut made| f(&mut made).map(|()| made)))
   }
 
   fn null(on: Subject, negated: bool, alloc: A) -> Self {
-    let test = TestSaid::new(on, Op::Null);
-    Self::test(TestSaid { negated, ..test }, alloc, |_| Ok(()))
+    Self::by(alloc, |out| out.null(on, negated))
   }
 
   fn bits<K: Scalar>(on: Subject, op: Op, mask: &K::Value, negated: bool, alloc: A) -> Self {
-    let test = TestSaid::new(on, op);
-    Self::test(TestSaid { negated, ..test }, alloc, |out| {
-      out.give::<K>(mask, false)
-    })
+    Self::by(alloc, |out| out.bits::<K>(on, op, mask, negated))
   }
 
   fn list<S: Compared>(
@@ -393,37 +583,7 @@ impl<A: Allocator + Clone> RawFilter<A> {
     negated: bool,
     alloc: A,
   ) -> Self {
-    let (mut of, mut n) = (of.into_iter(), 0);
-    let test = TestSaid {
-      negated,
-      folded,
-      ..TestSaid::new(on, Op::In)
-    };
-    Self::made(alloc, |out| {
-      let least = of.size_hint().0;
-      cap(least, Limit::Items)?;
-      // a single one is measured before anything is asked for
-      let room = match least {
-        0 | 1 => Ok(()),
-        _ => out.operands.room(least).map_err(Over::from),
-      };
-      let done = room.and_then(|()| {
-        of.try_for_each(|v| {
-          n += 1;
-          cap(n, Limit::Items)?;
-          out.give::<S>(&v, folded)
-        })
-      });
-      if let Err(Over::Memory) = done {
-        counted(of, n, Limit::Items)?
-      }
-      done?;
-      Ok(Said::Test(TestSaid {
-        count: out.operands.len() as u32,
-        items: n as u32,
-        ..test
-      }))
-    })
+    Self::by(alloc, |out| out.list::<S>(on, of, folded, negated))
   }
 
   fn range<K: Scalar>(
@@ -432,57 +592,15 @@ impl<A: Allocator + Clone> RawFilter<A> {
     high: Bound<&K::Value>,
     alloc: A,
   ) -> Self {
-    let test = TestSaid {
-      edges: (low.map(|_| ()), high.map(|_| ())),
-      ..TestSaid::new(on, Op::Range)
-    };
-    Self::test(test, alloc, |out| {
-      let mut given = Ok(());
-      for v in [low, high] {
-        if let Bound::Included(v) | Bound::Excluded(v) = v {
-          given = Over::both(given, || out.give::<K>(v, false))
-        }
-      }
-      given
-    })
+    Self::by(alloc, |out| out.range::<K>(on, low, high))
   }
 
-  /// The texts that begin with `p`: from that on, up to the first after all of them.
   fn starts(on: Subject, p: &str, folded: bool, alloc: A) -> Self {
-    let next = after(p, folded);
-    let high = next.map_or(Bound::Unbounded, |_| Bound::Excluded(()));
-    let test = TestSaid {
-      folded,
-      edges: (Bound::Included(()), high),
-      ..TestSaid::new(on, Op::Range)
-    };
-    Self::test(test, alloc.clone(), |out| {
-      let len = next.map_or(0, |(same, next)| same.len() + next.len_utf8());
-      cap(len, Limit::OperandBytes)?;
-      out.keep(ValueRef::Text(p), folded)?;
-      let Some((same, next)) = next else {
-        return Ok(());
-      };
-      out.put(len, || {
-        let end = Utf8BytesMut::try_with_capacity_in(len, alloc);
-        let mut end = end.map_err(|_| OutOfMemory)?;
-        end.push_str(same);
-        if folded {
-          end.as_mut_str().make_ascii_lowercase()
-        }
-        // the letter after `@` is `A`, and is not folded
-        end.push(next);
-        Ok(Given::Value(Operand::Text(end)))
-      })
-    })
+    Self::by(alloc, |out| out.starts(on, p, folded))
   }
 
-  /// A text that stands in a value, or at its end.
   fn text(on: Subject, op: Op, needle: &str, folded: bool, alloc: A) -> Self {
-    let test = TestSaid::new(on, op);
-    Self::test(TestSaid { folded, ..test }, alloc, |out| {
-      out.keep(ValueRef::Text(needle), folded)
-    })
+    Self::by(alloc, |out| out.text(on, op, needle, folded))
   }
 
   fn group(of: impl IntoIterator<Item = Self>, any: bool, alloc: A) -> Self {
@@ -492,7 +610,7 @@ impl<A: Allocator + Clone> RawFilter<A> {
       two => two,
     };
     let mut of = first.into_iter().chain(second).chain(of);
-    Self::made(alloc, |out| {
+    Self::by(alloc, |out| {
       // one that leaves no node here is counted too, or a list of such had no end
       let mut n = 0;
       match of.try_for_each(|f| {
@@ -514,34 +632,20 @@ impl<A: Allocator + Clone> RawFilter<A> {
         }
         done => done?,
       }
-      let len = out.nodes.len() as u32;
-      Ok(if any {
-        Said::Any(AnySaid { len })
-      } else {
-        Said::All(AllSaid { len })
-      })
+      out.group(0, any)
     })
   }
 
-  fn not(mut self) -> Self {
-    let twice = self.0.as_mut().is_ok_and(|made| {
-      let last = made.nodes.pop_if(|last| matches!(last, Said::Not(_)));
-      last.is_some()
-    });
-    if twice {
-      return self;
-    }
-    self.closed(|len| Said::Not(NotSaid { len }))
+  fn not(self) -> Self {
+    self.then(|made| made.not(0))
   }
 
   fn through(self, at: Steps, by: Quant) -> Self {
-    self.closed(|len| Said::Through(ThroughSaid { at, by, len }))
+    self.then(|made| made.through(0, at, by))
   }
 
-  /// There is a visible row.
   fn found(at: Steps, alloc: A) -> Self {
-    let by = Quant::Found;
-    Self::made(alloc, |_| Ok(Said::Through(ThroughSaid { at, by, len: 0 })))
+    Self::by(alloc, |out| out.found(at))
   }
 }
 
@@ -586,6 +690,9 @@ impl<A: Allocator> fmt::Debug for Made<A> {
         Said::Not(NotSaid { len }) => out.entry(&format_args!("Not({len})")),
         Said::Through(ThroughSaid { at, by, len }) => {
           out.entry(&format_args!("{by:?}({at:?}, {len})"))
+        }
+        Said::Wrong(WrongSaid { at, fault, .. }) => {
+          out.entry(&format_args!("Wrong({at:?}, {fault:?})"))
         }
         Said::Test(TestSaid {
           on,
@@ -1036,6 +1143,17 @@ impl<R: Members, C: Ranged, N: NullState, A: Allocator + Clone> Path<R, Whole<C>
 
 /// An end of a stretch, whose operands are values of `P`.
 type End<R, P, N, A> = Path<R, P, <N as NullState>::Or<Never>, A>;
+
+/// How often the tests of a stretch take the start of the operand, and its end, by how the two
+/// compare. Whoever counts an operand before it is made asks this.
+const fn taken(ask: Ask, ends: Option<Ordering>) -> [usize; 2] {
+  match (ask, ends) {
+    (Ask::Overlaps, Some(Ordering::Less | Ordering::Equal)) => [2, 1],
+    (Ask::Encloses, Some(Ordering::Equal)) => [3, 0],
+    (Ask::EnclosedBy, Some(Ordering::Less)) => [1, 2],
+    _ => [1, 1],
+  }
+}
 
 /// The operators on a stretch `C` that stands at this path, by ends that are values of `P`: of its
 /// own points, or only borrowed.

@@ -118,7 +118,8 @@ ways! { TakeFirst false TakeLast true }
 /// What a client says of a page: the `first` rows, `after` a token; or the `last` ones, `before` a
 /// token. [`Gate::read_page`] makes a page of it, if it is one.
 ///
-/// `T` is the text of a token, such as a `String` or a `&str`.
+/// `T` is the text of a token, such as a `String` or a `&str`. Like an [`input`](crate::input) it is
+/// filled by the names of its fields: each has a `with_` and a `set_`.
 ///
 /// ```
 /// use cribble::{Gate, Paging, Settings};
@@ -139,7 +140,8 @@ ways! { TakeFirst false TakeLast true }
   ),
   default,
   get(const),
-  with
+  with,
+  set
 )]
 pub struct Paging<T> {
   /// How many rows from the start.

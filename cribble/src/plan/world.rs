@@ -398,6 +398,7 @@ impl World {
         };
         Some(holds != t.negated())
       }
+      Said::Wrong(_) => panic!("it is refused"),
       Said::Through(t) => {
         let way: Vec<_> = t.at().iter().collect();
         let (last, before) = way.split_last().unwrap();

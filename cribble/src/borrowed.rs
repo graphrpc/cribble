@@ -1,58 +1,28 @@
 //! Operands that are only borrowed, and take no memory to be passed.
 use crate::{
-  Blob, Cell, Composite, EnumMeta, Filter, Holds, Kind, Length, Members, Octets, Path, Ranged, Row,
-  Scalar, Unstorable, Whole,
+  Blob, Borrows, Cell, Composite, EnumMeta, Filter, Holds, Kind, Length, Members, Octets, Path,
+  Ranged, Row, Scalar, Unstorable, Whole,
   guard::ReachedFrom,
   path::NullState,
   shape::{Compared, Facts, Shape},
 };
 use core::{marker::PhantomData, ops::Range};
-use packvec::{Bytes, Utf8Bytes};
-use std::{alloc::Allocator, string::String, vec::Vec};
+use packvec::{InlineSize, Utf8Bytes};
+use std::{alloc::Allocator, boxed::Box, string::String, vec::Vec};
 
 #[cfg(test)]
 mod tests;
 
-/// A scalar that borrows an operand: a `&V` stands for a value of it, and takes no memory to be
-/// passed.
-///
-/// - A text borrows a `str`, a `String`, and packvec's `Utf8Bytes` of any memory. Bytes of any
-///   length borrow a `[u8]`, an array, a `Vec`, and packvec's `Bytes` of any memory. Both borrow a
-///   reference to one.
-/// - A scalar over an allocator borrows its own values from any memory: a `Status` a
-///   `Status<&Arena>`.
-/// - A codec by hand says for itself what stands for a value of it. One that is a text as it stands
-///   borrows whatever `String` does: `impl<V: ?Sized> Borrows<V> for Slug where String: Borrows<V>`.
-///
-/// What is only spelled alike is refused. An enum borrows no `str`, since a word that is none of
-/// its names would find nothing, and in silence; and so would a text that a newtype's constructor
-/// folds or refuses.
-#[diagnostic::on_unimplemented(
-  message = "this operand cannot be borrowed for `{Self}`",
-  label = "it stands for no value of it",
-  note = "a text borrows any text, bytes any bytes, and a scalar over an allocator its own values from any memory",
-  note = "a newtype borrows what its inner type does if every such value is one of its own, and it says so: `#[cribble(borrows = inner)]`",
-  note = "a value that owns no memory is passed as it is, without `borrowed`"
-)]
-pub trait Borrows<V: ?Sized>: Scalar {
-  /// What [`lower`](Scalar::lower) gives for the value that this one stands for.
-  fn lower_borrowed(v: &V) -> <Self::Kind as Kind>::Ref<'_>;
-
-  /// What [`storable`](Scalar::storable) says of it. It has no default: left out, a value without a
-  /// stored form would be asked for in silence.
-  fn storable_borrowed(v: &V) -> Result<(), Unstorable>;
-}
-
-/// A text stands for itself, whatever it lies in, and so do bytes. An array owns no memory, and
-/// bytes of another length would find nothing, and in silence.
+/// A text stands for itself, whatever it lies in, and so do bytes. Where they have one length, an
+/// array of that length alone does: others would find nothing, and in silence.
 macro_rules! as_it_stands {
-  ($($v:ty [$($of:tt)*] => $codec:ty as $lent:ty;)*) => { $(
+  ($($v:ty [$($of:tt)*] => $codec:ty as $lent:ty $(, $n:ident of them)?;)*) => { $(
     impl<$($of)*> Borrows<$v> for $codec {
       fn lower_borrowed(v: &$v) -> &$lent {
         const {
           assert!(
-            !Self::LENGTH.is_exact(),
-            "bytes of one length are passed as they are, without `borrowed`"
+            !Self::LENGTH.is_exact() $(|| matches!(Self::LENGTH.most(), Some(n) if n as usize == $n))?,
+            "bytes of one length are borrowed from an array of that length alone"
           )
         }
         v
@@ -72,10 +42,14 @@ as_it_stands! {
   str [A: Allocator] => Utf8Bytes<A> as str;
   String [A: Allocator] => Utf8Bytes<A> as str;
   Utf8Bytes<B> [A: Allocator, B: Allocator] => Utf8Bytes<A> as str;
+  str [] => &str as str;
+  String [] => &str as str;
+  Utf8Bytes<B> [B: Allocator] => &str as str;
   [u8] [T: Octets] => Blob<T> as [u8];
-  [u8; N] [T: Octets, const N: usize] => Blob<T> as [u8];
+  [u8; N] [T: Octets, const N: usize] => Blob<T> as [u8], N of them;
   Vec<u8, B> [T: Octets, B: Allocator] => Blob<T> as [u8];
-  Bytes<B> [T: Octets, B: Allocator] => Blob<T> as [u8];
+  Box<[u8], B> [T: Octets, B: Allocator] => Blob<T> as [u8];
+  packvec::Vec<u8, N, B> [T: Octets, N: InlineSize, B: Allocator] => Blob<T> as [u8];
 }
 
 /// A reference stands for what the value behind it stands for.
@@ -99,6 +73,7 @@ macro_rules! by_reference {
 by_reference! {
   String [];
   Utf8Bytes<A> [A: Allocator,];
+  &str [];
   Blob<T> [T: Octets,];
 }
 

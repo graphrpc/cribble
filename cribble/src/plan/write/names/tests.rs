@@ -149,6 +149,7 @@ impl Names {
           }
         }
       }
+      Said::Wrong(_) => panic!("no hand writes it"),
       Said::Through(t) => {
         let sign = neg && t.by() != Quant::Is;
         let there = self.way(here, t.at(), Use::Inside(InsideUse::new(t.by(), sign)));

@@ -1,5 +1,6 @@
 use crate::{
-  BadKind, BadValue, Holds, KindName, Lift, LiftIn, Number, Scalar, ValueRef, kind, ops,
+  BadKind, BadValue, Borrows, Holds, Kind, KindName, Lift, LiftIn, Number, Scalar, Unstorable,
+  ValueRef, kind, ops,
 };
 use core::num::NonZero;
 
@@ -9,6 +10,23 @@ mod tests;
 fn other(want: KindName, v: ValueRef<'_>) -> BadValue {
   BadValue::Kind(BadKind::new(want, v.kind()))
 }
+
+/// Each lends its own values, as every scalar does.
+macro_rules! lends_its_own {
+  ($($t:ty),*) => { $(
+    impl Borrows<$t> for $t {
+      fn lower_borrowed(v: &$t) -> <Self::Kind as Kind>::Ref<'_> {
+        Self::lower(v)
+      }
+
+      fn storable_borrowed(v: &$t) -> Result<(), Unstorable> {
+        Self::storable(v)
+      }
+    }
+  )* };
+}
+
+lends_its_own!(bool, char, f32, f64);
 
 impl Scalar for bool {
   type Value = Self;
@@ -70,6 +88,8 @@ fn whole_or_text(v: ValueRef<'_>) -> Result<(bool, u128), BadValue> {
 
 macro_rules! integers {
   ($($t:ident $holds:ident $bits:literal, $k:ident, $v:ident => $lower:expr;)*) => { $(
+    lends_its_own!($t, NonZero<$t>);
+
     impl Scalar for $t {
       type Value = Self;
       type Kind = kind::$k;

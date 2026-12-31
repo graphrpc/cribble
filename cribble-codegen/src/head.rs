@@ -4,7 +4,7 @@ use cribble_model::{AllocatorParam, Options};
 use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-  GenericParam, Generics, Ident, Path, Type,
+  GenericParam, Generics, Ident, Path, Type, TypePath,
   parse::{Parse, Parser},
   parse_quote,
 };
@@ -111,6 +111,23 @@ impl Head {
     let (_, args, _) = self.generics.split_for_impl();
     let path = &self.path;
     quote!(#path #args)
+  }
+
+  /// Whether that type is one of the parameters, or what a trait names for one: then the compiler does
+  /// not know which traits it has not.
+  pub(crate) fn is_open(&self, ty: &Type) -> bool {
+    match ty {
+      Type::Group(of) => self.is_open(&of.elem),
+      Type::Paren(of) => self.is_open(&of.elem),
+      Type::Path(TypePath {
+        qself: Some(of), ..
+      }) => self.is_open(&of.ty),
+      Type::Path(TypePath { path, .. }) => {
+        let first = path.segments.first().map(|s| &s.ident);
+        self.generics.type_params().any(|p| Some(&p.ident) == first)
+      }
+      _ => false,
+    }
   }
 
   /// The parameters of an `impl` that makes values in the memory of some allocator, and its name:

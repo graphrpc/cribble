@@ -33,6 +33,16 @@ const _: () = {
       __made(__NAMES.read(__v)?, __alloc)
     }
   }
+  #[automatically_derived]
+  #[allow(deprecated)]
+  impl ::cribble::Borrows<crate::rows::State> for crate::rows::State {
+    fn lower_borrowed(__v: &crate::rows::State) -> <Self::Kind as ::cribble::Kind>::Ref<'_> {
+      <crate::rows::State as ::cribble::Scalar>::lower(__v)
+    }
+    fn storable_borrowed(__v: &crate::rows::State) -> ::core::result::Result<(), ::cribble::Unstorable> {
+      <crate::rows::State as ::cribble::Scalar>::storable(__v)
+    }
+  }
 };
 #[allow(deprecated)]
 const _: () = {
@@ -73,6 +83,16 @@ const _: () = {
     }
     fn read_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A) -> ::core::result::Result<crate::rows::Level, ::cribble::BadValue> {
       __made(__NAMES.read(__v)?, __alloc)
+    }
+  }
+  #[automatically_derived]
+  #[allow(deprecated)]
+  impl ::cribble::Borrows<crate::rows::Level> for crate::rows::Level {
+    fn lower_borrowed(__v: &crate::rows::Level) -> <Self::Kind as ::cribble::Kind>::Ref<'_> {
+      <crate::rows::Level as ::cribble::Scalar>::lower(__v)
+    }
+    fn storable_borrowed(__v: &crate::rows::Level) -> ::core::result::Result<(), ::cribble::Unstorable> {
+      <crate::rows::Level as ::cribble::Scalar>::storable(__v)
     }
   }
 };
@@ -170,6 +190,16 @@ impl<__A> ::cribble::LiftIn<__A> for crate::rows::UserId where i64: ::cribble::L
 }
 #[automatically_derived]
 #[allow(deprecated)]
+impl ::cribble::Borrows<crate::rows::UserId> for crate::rows::UserId {
+  fn lower_borrowed(__v: &crate::rows::UserId) -> <Self::Kind as ::cribble::Kind>::Ref<'_> {
+    <crate::rows::UserId as ::cribble::Scalar>::lower(__v)
+  }
+  fn storable_borrowed(__v: &crate::rows::UserId) -> ::core::result::Result<(), ::cribble::Unstorable> {
+    <crate::rows::UserId as ::cribble::Scalar>::storable(__v)
+  }
+}
+#[automatically_derived]
+#[allow(deprecated)]
 impl ::cribble::Scalar for crate::rows::Digest {
   type Value = Self;
   type Kind = <::cribble::Blob<[u8; 4]> as ::cribble::Scalar>::Kind;
@@ -192,6 +222,16 @@ impl<__A> ::cribble::LiftIn<__A> for crate::rows::Digest where ::cribble::Blob<[
   }
   fn read_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
     ::core::result::Result::Ok(Self { bytes: <::cribble::Blob<[u8; 4]> as ::cribble::LiftIn<__A>>::read_in(__v, __alloc)?, seen: ::core::default::Default::default(), })
+  }
+}
+#[automatically_derived]
+#[allow(deprecated)]
+impl ::cribble::Borrows<crate::rows::Digest> for crate::rows::Digest {
+  fn lower_borrowed(__v: &crate::rows::Digest) -> <Self::Kind as ::cribble::Kind>::Ref<'_> {
+    <crate::rows::Digest as ::cribble::Scalar>::lower(__v)
+  }
+  fn storable_borrowed(__v: &crate::rows::Digest) -> ::core::result::Result<(), ::cribble::Unstorable> {
+    <crate::rows::Digest as ::cribble::Scalar>::storable(__v)
   }
 }
 #[automatically_derived]
@@ -275,5 +315,15 @@ impl<__A> ::cribble::LiftIn<__A> for crate::rows::Rights where u32: ::cribble::L
   }
   fn read_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
     ::core::result::Result::Ok(Self { 0: <u32 as ::cribble::LiftIn<__A>>::read_in(__v, __alloc)?, })
+  }
+}
+#[automatically_derived]
+#[allow(deprecated)]
+impl ::cribble::Borrows<crate::rows::Rights> for crate::rows::Rights {
+  fn lower_borrowed(__v: &crate::rows::Rights) -> <Self::Kind as ::cribble::Kind>::Ref<'_> {
+    <crate::rows::Rights as ::cribble::Scalar>::lower(__v)
+  }
+  fn storable_borrowed(__v: &crate::rows::Rights) -> ::core::result::Result<(), ::cribble::Unstorable> {
+    <crate::rows::Rights as ::cribble::Scalar>::storable(__v)
   }
 }

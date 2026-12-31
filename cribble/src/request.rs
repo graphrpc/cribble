@@ -3,6 +3,7 @@ use crate::{
   Ask, Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta,
   OutOfMemory, Path, Rejection, Row, Scalar, Steps, Take, ValueRef,
   filter::{Made, Over, cap, counted, measured},
+  input::{Direction, Nulls, Presence},
   memory::{Room, copied},
   meta::leaves,
   operand::Operand,
@@ -34,6 +35,19 @@ pub struct RawSortKey {
   descending: bool,
   /// Where the nulls go, if the key says so.
   nulls: Option<NullPlace>,
+  /// What a client wrote of it, where that may have to be refused.
+  #[view(get(vis = pub(crate)))]
+  sent: Option<Sent>,
+}
+
+/// What a client wrote of a sort key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(view = copy)]
+pub(crate) enum Sent {
+  /// A null.
+  Null,
+  /// Where the nulls go.
+  Place,
 }
 
 /// A member to sort by, and how: [`Path::asc`] and [`Path::desc`] make it.
@@ -56,6 +70,7 @@ impl<E> SortKey<E> {
         at,
         descending,
         nulls: None,
+        sent: None,
       },
       of: PhantomData,
     }
@@ -72,6 +87,31 @@ impl<E> SortKey<E> {
   #[must_use]
   pub const fn nulls_last(mut self) -> Self {
     self.raw.nulls = Some(NullPlace::Last);
+    self
+  }
+
+  /// As a client says, and where it says nothing as the key has it:
+  /// `Issue::OPENED.desc().sorted(by.direction, by.nulls)` is the newest first, unless the client
+  /// asks for the oldest.
+  ///
+  /// Where the order is checked, a null is refused, and so is a place for the nulls of a member that
+  /// does not leave it to clients.
+  #[must_use]
+  pub const fn sorted(mut self, direction: Presence<Direction>, nulls: Presence<Nulls>) -> Self {
+    if let Presence::Value(way) = direction {
+      self.raw.descending = matches!(way, Direction::Desc);
+    }
+    if let Presence::Value(place) = nulls {
+      self.raw.nulls = Some(match place {
+        Nulls::First => NullPlace::First,
+        Nulls::Last => NullPlace::Last,
+      });
+    }
+    self.raw.sent = match (self.raw.sent, direction, nulls) {
+      (Some(Sent::Null), ..) | (_, Presence::Null, _) | (.., Presence::Null) => Some(Sent::Null),
+      (.., Presence::Value(_)) => Some(Sent::Place),
+      (sent, ..) => sent,
+    };
     self
   }
 }
@@ -445,6 +485,13 @@ impl<E> Request<E> {
   }
 }
 
+impl<E, A: Allocator> Request<E, A> {
+  /// One that may not be asked.
+  pub(crate) fn refused(why: Rejection) -> Self {
+    Self { asked: Err(why) }
+  }
+}
+
 impl<E, A: Allocator + Clone> Request<E, A> {
   /// Every row that may be seen, asked for in that memory.
   pub fn list_in(alloc: A) -> Self {
@@ -505,13 +552,14 @@ impl<E, A: Allocator + Clone> Request<E, A> {
     })
   }
 
-  /// Sorted by these keys, the most important first, after those that it has.
+  /// Sorted by these keys, the most important first, after those that it has. What a client sends as
+  /// a key is taken as it is, if a [`SortKey`] can be made of it.
   ///
   /// No order has more keys than the cap of [`Limit::SortKeys`]. A request for more is refused, and
   /// of those that are too many one is read.
   #[must_use]
-  pub fn order(self, by: impl IntoIterator<Item = SortKey<E>>) -> Self {
-    let mut by = by.into_iter().fuse();
+  pub fn order(self, by: impl IntoIterator<Item: Into<SortKey<E>>>) -> Self {
+    let mut by = by.into_iter().map(Into::into).fuse();
     let few: [_; MOST_KEYS + 1] = core::array::from_fn(|_| by.next());
     let n = few.iter().flatten().count();
     self.and(cap(n, Limit::SortKeys), |mut asked, ()| {

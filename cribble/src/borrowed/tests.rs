@@ -1,5 +1,6 @@
 use super::*;
 use crate::{ValueRef, fixture::entities::*, kind, ops};
+use packvec::Bytes;
 use std::{alloc::Global, format, string::String, vec::Vec};
 
 /// What is kept of `v`, borrowed for `K`, is `want`.
@@ -25,7 +26,8 @@ fn a_text_and_bytes_stand_for_themselves() {
   }
   for text in ["", "a", "A", "\u{10FFFF}"] {
     texts::<String>(text);
-    texts::<Utf8Bytes>(text)
+    texts::<Utf8Bytes>(text);
+    texts::<&str>(text)
   }
   let bytes = *b"\0by\xFFtes";
   let (own, want) = (Vec::from(bytes), ValueRef::Bytes(&bytes));
@@ -33,7 +35,10 @@ fn a_text_and_bytes_stand_for_themselves() {
   stands::<Blob, _>(&bytes, want);
   stands::<Blob, _>(&own, want);
   stands::<Blob, _>(&Bytes::copy_from_slice(&bytes), want);
-  stands::<Blob, _>(&&own, want)
+  stands::<Blob, _>(&&own, want);
+  stands::<Blob, _>(&own.into_boxed_slice(), want);
+  // of one length, by an array of that length
+  stands::<Blob<[u8; 7]>, _>(&bytes, want)
 }
 
 /// Its constructor states the length, and every text of that length is one.

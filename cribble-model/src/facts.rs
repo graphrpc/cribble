@@ -40,7 +40,7 @@ pub struct InputField {
   /// What it holds.
   #[view(get(by = copy))]
   of: Of,
-  /// Whether it is always there. Any other field may be absent, and is refused if it is null.
+  /// Whether the input is refused without it. Any other field may be absent, and none may be null.
   needed: bool,
 }
 
@@ -228,6 +228,13 @@ static INPUTS: [Input; 18] = [
 ];
 
 /// Every shipped input, by name.
+///
+/// An operator keeps its name, its name on the wire and its type, since whoever numbers them stores
+/// and sends what follows from these. New ones may come, in any place of the list: number them by
+/// their names.
+///
+/// Each input is a struct of `cribble::input` whose `default()` says nothing, and which has a `set_`
+/// for each field by its Rust name. It takes the value, or a `Presence` of it.
 pub fn inputs() -> &'static [Input] {
   &INPUTS
 }

@@ -3,6 +3,7 @@ use crate::{
   Cell, Composite, Entity, Members, Parts, Path, Row, SortKey, Whole,
   fixture::{ONE_OF_EACH, entities::*, n},
   guard::{Anywhere, Ready},
+  input::{Direction, Nulls, Presence},
   ops,
   path::{Maybe, Never},
   plan::orders::{self, *},
@@ -348,6 +349,68 @@ fn a_key_that_is_none_is_refused() {
   let far = said([far.asc().nulls_last()], explicit);
   assert_eq!(far[0], "project.id+ Last");
   assert_eq!(said::<Issue>([], explicit), ["project_id+", "no+"]);
+}
+
+/// What a client wrote makes the key that the server's own code would. It can be refused, too: for a
+/// null, and for a place of the nulls that the member does not leave to clients.
+#[test]
+fn a_client_says_which_way() {
+  use Presence::{Absent, Null, Value};
+  let (small, title) = (NullOrder::Smallest, Issue::TITLE);
+  let (asc, desc) = (Value(Direction::Asc), Value(Direction::Desc));
+  let (first, last) = (Value(Nulls::First), Value(Nulls::Last));
+  for (asked, own) in [
+    (title.asc().sorted(Absent, Absent), title.asc()),
+    (title.asc().sorted(asc, Absent), title.asc()),
+    (title.asc().sorted(desc, Absent), title.desc()),
+    (title.asc().sorted(Absent, first), title.asc().nulls_first()),
+    (title.asc().sorted(desc, last), title.desc().nulls_last()),
+    // what the client leaves out stays as it was
+    (title.desc().sorted(Absent, Absent), title.desc()),
+    (title.desc().sorted(asc, Absent), title.asc()),
+    (
+      title.desc().nulls_last().sorted(asc, Absent),
+      title.asc().nulls_last(),
+    ),
+    (
+      title.desc().nulls_last().sorted(Absent, first),
+      title.desc().nulls_first(),
+    ),
+  ] {
+    assert_eq!(said([asked], small), said([own], small));
+  }
+  let why = |key: SortKey<Issue>| resolve([key], small).err();
+  let field = |at| FieldPath::new(Meta::of::<Issue>(), at);
+  let null = Rejection::Null(NullRejection::new(field(title.at()), None));
+  for (direction, nulls) in [(Null, Absent), (Absent, Null), (Null, first), (desc, Null)] {
+    let key = title.asc().sorted(direction, nulls);
+    assert_eq!(why(key), Some(null));
+    // and nothing that is said later takes it back
+    assert_eq!(why(key.sorted(desc, last)), Some(null))
+  }
+  let no = Issue::PARENT_NO;
+  let not_there = Rejection::NullPlace(NullPlaceRejection::new(field(no.at())));
+  assert_eq!(why(no.asc().sorted(desc, Absent)), None);
+  assert_eq!(why(no.asc().nulls_last().sorted(desc, Absent)), None);
+  assert_eq!(why(no.asc().sorted(Absent, first)), Some(not_there));
+  assert_eq!(why(no.asc().sorted(Absent, last)), Some(not_there));
+  // a member beyond a reference that is never null in its own row: where each place has to be said,
+  // the service's own key says this one, and the client no more than the direction
+  let (far, explicit) = (Issue::PROJECT.then(Project::ID), NullOrder::Explicit);
+  let said_by = |key: SortKey<Issue>| resolve([key], explicit).err();
+  let unsaid = Rejection::UnsaidNulls(UnsaidNullsRejection::new(field(far.at())));
+  assert_eq!(said_by(far.asc().sorted(desc, Absent)), Some(unsaid));
+  let ours = far.asc().nulls_last();
+  assert_eq!(
+    said([ours.sorted(desc, Absent)], explicit)[0],
+    "project.id- Last"
+  );
+  let not_there = Rejection::NullPlace(NullPlaceRejection::new(field(far.at())));
+  assert_eq!(said_by(ours.sorted(desc, first)), Some(not_there));
+  // what is no member at all is told before
+  let none = Path::<Issue, i64>::over(Steps::one(Hop::Member(99)));
+  let unknown = Rejection::Unknown(UnknownRejection::new(field(none.at())));
+  assert_eq!(why(none.asc().sorted(Null, first)), Some(unknown))
 }
 
 /// What a plan has no room to count is refused, and ends nothing.

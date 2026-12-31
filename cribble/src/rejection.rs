@@ -1,5 +1,7 @@
 //! Why a question is not asked, in words that may go to whoever asked.
-use crate::{BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Use, filter::Over};
+use crate::{
+  BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Use, filter::Over, reach::member,
+};
 use core::fmt;
 use vitrina::View;
 
@@ -100,7 +102,7 @@ pub enum Rejection {
     /// The type, or the member that has no such operator.
     field: FieldPath,
   },
-  /// A null where a value is needed.
+  /// A null where a value is needed, or nothing at all there.
   Null {
     /// The member or the relation.
     field: FieldPath,
@@ -285,12 +287,23 @@ impl fmt::Display for Rejection {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::OutOfMemory => f.write_str("no memory was left for it"),
-      Self::Unknown(UnknownRejection { field }) if field.at().is_empty() => {
-        write!(f, "`{field}` has no member or relation of that name")
-      }
       Self::Unknown(UnknownRejection { field }) => {
-        write!(f, "`{field}` has no operator of that name")
+        let what = match member(field.of(), field.at()) {
+          _ if field.at().is_empty() => "member or relation",
+          // in a composite's filter they stand side by side
+          Some(m) if m.inside().is_some() => "member or operator",
+          _ => "operator",
+        };
+        write!(f, "`{field}` has no {what} of that name")
       }
+      Self::Null(NullRejection {
+        field,
+        ask: ask @ Some(Ask::Start | Ask::End),
+      }) => write!(
+        f,
+        "{}: a range has both of its ends, and neither is null",
+        Named(field, *ask)
+      ),
       Self::Null(NullRejection { field, ask }) => write!(
         f,
         "{}: no null here. Leave it out for no condition; write `isNull: true` to ask for null",

@@ -12,7 +12,7 @@
 //! case_flags_of_a_text: E0277, "these operators do not exist on the kind", at "flags(READ = 1))] // of a text"
 //! case_a_flag_that_is_too_wide: "literal out of range for `u8`", at "WIDE"
 //! case_a_newtype_that_borrows_unasked: E0277, "this operand cannot be borrowed for `Secret`"
-//! case_borrowed_bytes_of_one_length: E0080, "bytes of one length are passed as they are, without `borrowed`"
+//! case_borrowed_bytes_of_one_length: E0080, "bytes of one length are borrowed from an array of that length alone"
 //! case_made_on_the_heap_alone: E0277, "`String` cannot be made in the memory of `&Metered`"
 //! case_an_operator_that_was_left_out: E0277, "this type's operators do not include an order"
 //! case_a_search_in_an_enum: E0080, "`ops` says one that the inside does not have", at "ops = textual)] // of an enum"
@@ -252,6 +252,28 @@ struct Id<T>(#[cribble(skip)] PhantomData<fn() -> T>, u32);
 #[derive(Clone, Debug, PartialEq, cribble::Scalar)]
 struct Tagged<T: Scalar<Value = T>>(T);
 
+/// It is borrowed as what it holds, and not as itself.
+#[derive(Clone, Debug, PartialEq, cribble::Scalar)]
+#[cribble(borrows = inner)]
+struct Told<T: Scalar<Value = T>>(T);
+
+trait Spoken {
+  type By: Scalar<Value = Self::By>;
+}
+
+impl Spoken for () {
+  type By = String;
+}
+
+/// So are what a trait names for a parameter, and a codec that is one.
+#[derive(cribble::Scalar)]
+#[cribble(borrows = inner)]
+struct Named<T: Spoken>(T::By);
+
+#[derive(cribble::Scalar)]
+#[cribble(borrows = inner)]
+struct Read<C: Scalar<Value = String>>(#[cribble(as = C)] String, #[cribble(skip)] PhantomData<C>);
+
 /// Nobody can ask for it.
 #[derive(Clone, Debug, PartialEq, cribble::Scalar)]
 #[cribble(ops = opaque)]
@@ -398,6 +420,30 @@ fn a_newtype_over_an_allocator_is_made_in_its_memory() {
     <Slug<()> as Borrows<Slug<(), _>>>::lower_borrowed(&slug),
     LONG
   );
+}
+
+/// A client sends values of the type, and they are asked for where they lie.
+#[test]
+fn a_scalar_borrows_its_own_values() {
+  fn own<K: Borrows<K> + Scalar<Value = K>>(v: &K) -> ValueRef<'_> {
+    assert_eq!(K::storable_borrowed(v), K::storable(v));
+    K::lower_borrowed(v).into()
+  }
+  assert_eq!(own(&UserId(3)), int(3));
+  assert_eq!(own(&Id::<()>(PhantomData, 3)), int(3));
+  assert_eq!(own(&Nick { text: LONG.into() }), text(LONG));
+  assert_eq!(own(&State::Finished), text("done"));
+  assert_eq!(own(&Phase(State::Todo)), text("todo"));
+  assert_eq!(own(&Rights::READ), int(1));
+  assert_eq!(own(&Tagged(UserId(3))), int(3));
+  // a parameter lends what it does, and nobody can tell that this is not the type itself
+  assert_eq!(<Told<String> as Borrows<str>>::lower_borrowed(LONG), LONG);
+  assert_eq!(<Named<()> as Borrows<str>>::lower_borrowed(LONG), LONG);
+  assert_eq!(<Read<String> as Borrows<str>>::lower_borrowed(LONG), LONG);
+  assert_eq!(
+    <Told<UserId> as Borrows<UserId>>::lower_borrowed(&UserId(3)),
+    Number::int(3)
+  )
 }
 
 // ---- flags

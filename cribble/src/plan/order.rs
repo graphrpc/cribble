@@ -5,7 +5,10 @@ use crate::{
   meta::leaves,
   path::Hop,
   reach::member,
-  rejection::{NotOneRejection, UnknownRejection, UnsaidNullsRejection},
+  rejection::{
+    NotOneRejection, NullPlaceRejection, NullRejection, UnknownRejection, UnsaidNullsRejection,
+  },
+  request::Sent,
 };
 use core::cmp::Ordering;
 
@@ -232,6 +235,13 @@ impl OrderKey {
     }
     let meta = found.filter(|m| m.kind().is_some() && m.ops().ord());
     let meta = meta.ok_or_else(unknown)?;
+    match asked.sent() {
+      Some(Sent::Null) => return Err(Rejection::Null(NullRejection::new(field, None))),
+      Some(Sent::Place) if !meta.has_client_nulls() => {
+        return Err(Rejection::NullPlace(NullPlaceRejection::new(field)));
+      }
+      _ => {}
+    }
     let descending = asked.is_descending();
     let nulls = match (asked.nulls().or(said), order) {
       _ if !member.nullable => NullPlace::First,

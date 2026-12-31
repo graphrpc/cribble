@@ -3,7 +3,7 @@
 //! borrowed.
 //!
 //! case_a_number_for_a_text: E0277, "this operand cannot be borrowed for `Utf8Vec`"
-//! case_a_number_borrowed: E0277, "this operand cannot be borrowed for `i64`"
+//! case_a_text_for_a_number: E0271, "expected `&i64`, found `&str`"
 //! case_a_text_for_an_enum: E0308, "expected `&Kind<_>`, found `&str`"
 //! case_a_text_for_one_that_folds: E0277, "this operand cannot be borrowed for `Email`"
 //! case_a_value_of_another_newtype: E0277, "this operand cannot be borrowed for `Email`"
@@ -18,7 +18,7 @@
 //! case_a_matcher_of_another_entity: E0271, "`<Project as Row>::Of == Issue`"
 #![allow(dead_code, unexpected_cfgs)]
 
-use cribble::{enums::*, guard::*, ops, path::*, *};
+use cribble::{enums::*, guard::*, input::*, ops, path::*, read::Reader, *};
 use cribble_testkit::memory::{
   Arena, Heap, Metered, beside_the_heap as beside, whole_or_out_of_heap, whole_or_out_of_memory,
 };
@@ -517,6 +517,240 @@ fn a_borrowed_operand_takes_what_its_value_takes() {
   assert_eq!((there.held(), own.asked()), (0, before))
 }
 
+/// What a client sends. Its lists lie in `A`, and its texts where the message does.
+struct IssueFilter<A: Allocator> {
+  or: Presence<Vec<IssueFilter<A>, A>>,
+  title: Presence<TextualOrNull<&'static str, A>>,
+  kind: Presence<Equal<Kind<A>, A>>,
+  open: Presence<Stretch<&'static str>>,
+  tags: Presence<Items<&'static str, Textual<&'static str, A>, A>>,
+}
+
+/// A derive would ask the same of the memory.
+impl<A: Allocator> Default for IssueFilter<A> {
+  fn default() -> Self {
+    Self {
+      or: Presence::Absent,
+      title: Presence::Absent,
+      kind: Presence::Absent,
+      open: Presence::Absent,
+      tags: Presence::Absent,
+    }
+  }
+}
+
+impl<B: Allocator> FilterInput for IssueFilter<B> {
+  type Of = Issue;
+
+  fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Issue, A>) {
+    r.or(&self.or);
+    r.member(Issue::TITLE, &self.title);
+    r.member(Issue::KIND, &self.kind);
+    r.member(Issue::OPEN, &self.open);
+    r.member(Issue::TAGS, &self.tags)
+  }
+}
+
+/// Every sort of operand, each too long for a handle.
+fn sent<A: Allocator + Clone>(a: &A) -> IssueFilter<A> {
+  let list = |of: &[&'static str]| {
+    let mut out = Vec::new_in(a.clone());
+    out.extend_from_slice(of);
+    out
+  };
+  let name = |v| Kind::Other(Utf8Bytes::try_copy_from_str_in(v, a.clone()).expect("room"));
+  let mut or = Vec::new_in(a.clone());
+  or.push(IssueFilter {
+    title: TextualOrNull::default()
+      .with_starts_with(Utf8Bytes::try_copy_from_str_in(LONG, a.clone()).expect("room"))
+      .with_ascii_ci(true)
+      .into(),
+    kind: Equal::default().with_ne(name(LONG)).into(),
+    ..IssueFilter::default()
+  });
+  or.push(IssueFilter {
+    tags: Items::default()
+      .with_any(Textual::default().with_eq(ID))
+      .with_within_set(list(&[ID, LONG]))
+      .with_count(Ordered::default().with_gt(0))
+      .into(),
+    ..IssueFilter::default()
+  });
+  IssueFilter {
+    or: or.into(),
+    title: TextualOrNull::default()
+      .with_not_in(list(&[ID, OTHER]))
+      .with_differs_from(ID)
+      .into(),
+    open: Stretch::default()
+      .with_overlaps(input::Span::new(DAYS[0], DAYS[1]))
+      .into(),
+    ..IssueFilter::default()
+  }
+}
+
+/// A client's filter, and then the same without the struct.
+fn wanted<A: Allocator + Clone + Debug>(
+  sent: &IssueFilter<impl Allocator>,
+  a: A,
+) -> Result<impl Debug, Rejection> {
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let query = gate.check(gate.read_in(sent, a.clone()))?;
+  let (request, ()) = gate.read_with(a, |r| {
+    for v in [ID, LONG, OTHER] {
+      r.at(Issue::TITLE, |r| r.open_in().push(v));
+      r.open_or()
+        .entry(|r| r.at(Issue::TENANT, |r| r.open_not_in().push(&7)));
+    }
+  });
+  Ok((query, gate.check(request)?))
+}
+
+#[test]
+fn a_filter_is_read_in_an_arena_without_the_heap() {
+  let arena = Arena::new(1 << 16);
+  let sent = sent(&&arena);
+  let said = beside(|| wanted(&sent, &arena));
+  assert_eq!(said, format!("{:?}", wanted(&sent, Global)));
+  assert!(said.starts_with("Ok("), "{said}");
+}
+
+#[test]
+fn a_filter_is_whole_or_out_of_memory() {
+  let sent = sent(&Global);
+  let asked = whole_or_out_of_memory(|memory| beside(|| wanted(&sent, memory)));
+  assert!(asked > 20, "{asked}");
+}
+
+/// An arena keeps each block, so a filter that grew by one list at a time would fill it with copies.
+#[test]
+fn many_lists_ask_for_memory_a_few_times() {
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let memory = Metered::granting_all();
+  // a small number asks for nothing itself, so that only what holds them grows
+  let two = vec![7_i64, 8].into();
+  let (request, ()) = gate.read_with(&memory, |r| {
+    (0..200).for_each(|_| _ = r.at(Issue::TENANT, |r| r.is_in::<_, Global>(&two)))
+  });
+  drop(request);
+  assert!((2..30).contains(&memory.asked()), "{}", memory.asked())
+}
+
+/// An arena takes no room back, so however many lists are said to be long, it gives what one such
+/// request may need.
+#[test]
+fn many_long_lists_get_the_room_of_one_request() {
+  let settings = Settings::new();
+  let (gate, arena) = (Gate::untrusted(&settings), Arena::new(1 << 20));
+  let most = settings.limits().get(Limit::Operands) as usize;
+  let lists = settings.limits().get(Limit::Nodes);
+  let (request, over) = gate.read_with(&arena, |r| {
+    (0..lists).for_each(|_| _ = r.at(Issue::TENANT, |r| r.open_in().reserve(usize::MAX)));
+    r.is_over()
+  });
+  drop(request);
+  // an operand takes less than a hundred bytes, a node less than fifty, and a list of these grows
+  let room = 100 * most + 4 * 50 * lists as usize;
+  let used = arena.used();
+  assert!(
+    !over && (32 * most..room).contains(&used),
+    "{used} of {room}"
+  )
+}
+
+/// Memory that ends is no way past a limit, wherever it does. What is made of more operands than were
+/// sent counts for as many as before.
+#[test]
+fn what_is_too_much_is_said_without_memory_too() {
+  type Read = fn(&mut Reader<'_, Issue, &Metered>);
+  let cases: [(Limit, u32, Read); 4] = [
+    (Limit::Items, 2, |r| {
+      _ = r.at(Issue::ID, |r| {
+        let mut list = r.open_in();
+        [ID, OTHER, LONG].iter().for_each(|v| list.push(*v))
+      })
+    }),
+    (Limit::Operands, 2, |r| {
+      _ = r.at(Issue::TITLE, |r| r.starts_with(&Presence::Value(LONG)))
+    }),
+    (Limit::Operands, 3, |r| {
+      let days = input::Span::new(DAYS[0], DAYS[1]);
+      _ = r.at(Issue::OPEN, |r| r.overlaps(&Presence::Value(days)))
+    }),
+    (Limit::Operands, 2, |r| {
+      let place = PlaceRef {
+        city: LONG,
+        floor: Some(1),
+      };
+      _ = r.at(Issue::PLACE, |r| r.eq(&Presence::Value(place)))
+    }),
+  ];
+  for (which, most, too_much) in cases {
+    let settings = Settings::new().with_limits(Limits::untrusted().with(which, most));
+    let gate = Gate::untrusted(&settings);
+    let read = |granted| {
+      let memory = Metered::granting(granted);
+      let (request, ()) = gate.read_with(&memory, |r| {
+        r.at(Issue::AUTHOR, |r| r.eq(&Presence::Value(LONG)));
+        too_much(r)
+      });
+      let why = gate.check(request).map(|_| ()).unwrap_err();
+      (why, memory.asked())
+    };
+    let (why, asked) = read(usize::MAX);
+    let over =
+      matches!(why, Rejection::Limit(over) if (over.which(), over.most()) == (which, most));
+    assert!(over && asked > 1, "{asked} {why}");
+    for granted in 0..asked {
+      assert_eq!(read(granted).0, why, "{which}, {granted}")
+    }
+  }
+}
+
+/// What passes a limit is not made: nothing is asked for it, neither for an operator nor for an item
+/// of a list.
+#[test]
+fn what_is_too_much_asks_for_no_memory() {
+  let long = LONG.len() as u32;
+  let asked = |which, most, list: bool| {
+    let settings = Settings::new().with_limits(Limits::untrusted().with(which, most));
+    let (memory, mut asked) = (Metered::granting_all(), vec![]);
+    let (request, ()) = Gate::untrusted(&settings).read_with(&memory, |r| {
+      r.at(Issue::TITLE, |r| {
+        for _ in 0..2 {
+          match list {
+            true => r.open_in().push(LONG),
+            false => r.eq(&Presence::Value(LONG)),
+          }
+          asked.push(memory.asked())
+        }
+      });
+    });
+    drop(request);
+    asked
+  };
+  let cases = [
+    (Limit::Nodes, 1, false),
+    (Limit::Operands, 1, false),
+    (Limit::Operands, 1, true),
+    (Limit::Bytes, long, false),
+    (Limit::Bytes, long, true),
+    (Limit::Items, 1, true),
+  ];
+  for (which, most, list) in cases {
+    let [one, two] = asked(which, most, list)[..] else {
+      unreachable!()
+    };
+    assert!(one > 0 && two == one, "{which}, {list}: {one}, {two}");
+    // where it is not too much, there is something to ask for
+    let more = asked(which, 2 * most, list);
+    assert!(more[1] > more[0], "{which}, {list}: {more:?}");
+    assert_eq!(asked(Limit::OperandBytes, long - 1, list), [0, 0])
+  }
+}
+
 /// The page after a row, by the row's token.
 #[test]
 fn a_page_goes_on_in_an_arena() {
@@ -542,9 +776,9 @@ fn wrong() -> Filter<Issue> {
   Issue::TITLE.borrowed().eq(&5)
 }
 
-#[cfg(case_a_number_borrowed)]
+#[cfg(case_a_text_for_a_number)]
 fn wrong() -> Filter<Issue> {
-  Issue::TENANT.borrowed().is_in(&[5])
+  Issue::TENANT.borrowed().is_in(["5"])
 }
 
 #[cfg(case_a_text_for_an_enum)]

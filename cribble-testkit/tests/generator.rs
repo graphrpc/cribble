@@ -117,6 +117,22 @@ fn rows() -> TokenStream {
   all.map(TokenStream::from).collect()
 }
 
+/// Each input that cribble ships, made of nothing and filled by the names of its fields. A decoder
+/// knows no more of them.
+fn setters() -> TokenStream {
+  let mut out = String::new();
+  for input in cribble_model::inputs() {
+    let params = vec!["i64"; input.params().len()].join(", ");
+    out += &format!("let mut input = {}::<{params}>::default();", input.name());
+    for field in input.fields() {
+      out += &format!("input.set_{}(Presence::Null);", field.rust())
+    }
+    out += "said(&input);"
+  }
+  let all = format!("pub fn fill(mut said: impl FnMut(&dyn Debug)) {{ {out} }}");
+  all.parse().unwrap()
+}
+
 /// The items as a reader wants them: a line for each statement, each arm of a `match` and each brace.
 fn lines(tokens: TokenStream, indent: usize, out: &mut String) {
   let mut line = TokenStream::new();
@@ -213,7 +229,11 @@ fn write(line: &mut TokenStream, end: &str, indent: usize, out: &mut String) {
 
 #[test]
 fn the_file_is_what_the_models_give() {
-  for (name, items) in [("scalars.rs", scalars()), ("rows.rs", rows())] {
+  for (name, items) in [
+    ("scalars.rs", scalars()),
+    ("rows.rs", rows()),
+    ("setters.rs", setters()),
+  ] {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("tests/generated")
       .join(name);

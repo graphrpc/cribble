@@ -69,7 +69,7 @@ fn an_order_is_read_one_key_past_the_most() {
     .order(vec![Issue::TITLE.asc(); most - 1]);
   assert_eq!(asked(two.clone()).order.len(), most);
   assert_eq!(two.clone().order([Issue::NO.asc()]).asked.err(), over);
-  assert_eq!(asked(two.order([])).order.len(), most);
+  assert_eq!(asked(two.order(None::<SortKey<Issue>>)).order.len(), most);
 }
 
 /// A part of a key, to be compared.
@@ -538,10 +538,16 @@ fn a_request_says_a_limit_before_the_memory() {
   ] {
     assert_eq!(why(over.clone()), Rejection::over(limit));
     // no later step takes its place, nor makes a request of it again
-    let later = over.filter(one()).take(Take::first(1)).order([]);
+    let later = over
+      .filter(one())
+      .take(Take::first(1))
+      .order(None::<SortKey<User>>);
     assert_eq!(why(later), Rejection::over(limit));
   }
-  let later = ran_out().filter(one()).take(Take::first(1)).order([]);
+  let later = ran_out()
+    .filter(one())
+    .take(Take::first(1))
+    .order(None::<SortKey<User>>);
   assert_eq!(why(later), Rejection::OutOfMemory);
   // what stands against the keys is said, and never that all rows are asked for
   let keys = Request::<User>::by_ids(core::iter::repeat(&7)).filter(one());

@@ -317,12 +317,13 @@ fn enum_lift(model: &EnumModel, parts: &EnumParts, cribble: &Path) -> TokenStrea
   }
 }
 
-/// A scalar over an allocator borrows its own values from any other memory.
-fn own_values(head: &Head, cribble: &Path) -> Option<TokenStream> {
+/// A scalar borrows its own values, and one over an allocator from any other memory.
+fn own_values(head: &Head, cribble: &Path) -> TokenStream {
   let ty = head.ty();
-  let (generics, other) = head.twice()?;
+  let own = || (head.generics.clone(), ty.clone());
+  let (generics, other) = head.twice().unwrap_or_else(own);
   let (params, _, bounds) = generics.split_for_impl();
-  Some(quote! {
+  quote! {
     #[automatically_derived]
     #[allow(deprecated)]
     impl #params #cribble::Borrows<#other> for #ty #bounds {
@@ -334,23 +335,22 @@ fn own_values(head: &Head, cribble: &Path) -> Option<TokenStream> {
         <#other as #cribble::Scalar>::storable(__v)
       }
     }
-  })
+  }
 }
 
 fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> TokenStream {
   let (field, inside) = &parts.field;
   let at = parts.at();
-  let near = placed(cribble, at);
+  let (near, head) = (placed(cribble, at), &parts.head);
   // who speaks for the value inside: its own type, cribble's `Blob`, or the type that `as` names
-  let speaks = match (&parts.codec, model.words()) {
-    (Some(codec), _) => quote!(#codec),
-    (None, Some(Words::Bytes)) => quote_spanned!(at=> #near::Blob<#inside>),
-    _ => quote!(#inside),
+  let (speaks, open) = match (&parts.codec, model.words()) {
+    (Some(codec), _) => (quote!(#codec), head.is_open(codec)),
+    (None, Some(Words::Bytes)) => (quote_spanned!(at=> #near::Blob<#inside>), false),
+    _ => (quote!(#inside), head.is_open(inside)),
   };
   let flags = write_flags(model, parts);
   let scalar = newtype_scalar(model, parts, cribble, &speaks);
 
-  let head = &parts.head;
   let ty = head.ty();
   let (mut generics, alloc) = head.making();
   if head.allocator.is_none() {
@@ -379,7 +379,9 @@ fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> 
       }
     }
   });
-  let own = own_values(head, cribble);
+  // what a parameter borrows may be the type itself, for all that the compiler can tell
+  let both = open && model.borrows_inner();
+  let own = (!both).then(|| own_values(head, cribble));
   let inner = model
     .borrows_inner()
     .then(|| inner_values(head, cribble, &speaks));

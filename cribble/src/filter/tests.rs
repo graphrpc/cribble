@@ -28,7 +28,7 @@ fn why<E>(f: &Filter<E>) -> Option<Over> {
 
 /// Both have the same nodes, and operands of the same values, which `Debug` does not say.
 #[track_caller]
-fn alike<E>(one: &Filter<E>, other: &Filter<E>) {
+pub(super) fn alike<E>(one: &Filter<E>, other: &Filter<E>) {
   let (one, other) = (made(one), made(other));
   assert_eq!(format!("{one:?}"), format!("{other:?}"));
   assert_eq!(one.bytes, other.bytes);
@@ -41,6 +41,54 @@ fn alike<E>(one: &Filter<E>, other: &Filter<E>) {
     given.collect()
   };
   assert_eq!(operands(one), operands(other))
+}
+
+/// What a filter says, as a text that does not tell in which order it stands side by side.
+pub(super) fn unordered<E>(f: &Filter<E>) -> String {
+  fn shown(v: &Given) -> String {
+    match v {
+      Given::Value(v) => match v.get() {
+        ValueRef::Number(v) => format!("{:?}", v.integer()),
+        ValueRef::Text(v) => format!("{v:?}"),
+        v => panic!("no test has a {}", v.kind()),
+      },
+      Given::Null => "null".into(),
+      Given::Inside => "inside".into(),
+      Given::Unstorable(v) => format!("{} {:?}", v.of, v.number),
+    }
+  }
+  fn text(f: &Made, at: usize) -> String {
+    let len = |at: usize| f.nodes[at].len() as usize;
+    let (from, mut end, mut inside) = (at - len(at), at, vec![]);
+    while end > from {
+      inside.push(text(f, end - 1));
+      end -= 1 + len(end - 1)
+    }
+    inside.sort();
+    let said = match f.nodes[at] {
+      Said::All(_) => "all".into(),
+      Said::Any(_) => "any".into(),
+      Said::Not(_) => "not".into(),
+      Said::Through(through) => format!("{} {:?}", through.by, through.at),
+      Said::Wrong(wrong) => format!("{:?} {:?}", wrong.fault, wrong.at),
+      Said::Test(test) => {
+        let given = &f.operands[test.first as usize..][..test.count as usize];
+        let given: Vec<_> = given.iter().map(shown).collect();
+        let how = (
+          test.on,
+          test.op,
+          test.negated,
+          test.folded,
+          test.edges,
+          test.items,
+        );
+        format!("{how:?} {given:?}")
+      }
+    };
+    format!("{said}{inside:?}")
+  }
+  let f = made(f);
+  text(f, f.nodes.len() - 1)
 }
 
 /// `and` over three values: the least, where false is less than unknown, and unknown than true.
@@ -89,7 +137,7 @@ fn node(f: &Made, at: usize, of: Option<&'static Meta>, row: Cell<'_>, many: u64
       *len as usize
     }
     Said::Through(through) => through.len as usize,
-    Said::Test(_) => 0,
+    Said::Test(_) | Said::Wrong(_) => 0,
   };
   // the nodes right inside, the last first
   let (from, mut end) = (at - len(at), at);
@@ -101,6 +149,7 @@ fn node(f: &Made, at: usize, of: Option<&'static Meta>, row: Cell<'_>, many: u64
   assert_eq!(end, from, "a node ends where the one before it begins");
   let mut inside = inside.into_iter().map(|n| node(f, n, of, row, many));
   match &f.nodes[at] {
+    Said::Wrong(_) => panic!("no hand writes it"),
     Said::All(_) => inside.fold(Some(true), both),
     Said::Any(_) => not(inside.map(not).fold(Some(true), both)),
     Said::Not(_) => {
@@ -544,16 +593,6 @@ impl Borrows<State> for State {
 
   fn storable_borrowed(v: &State) -> Result<(), Unstorable> {
     Self::storable(v)
-  }
-}
-
-impl Borrows<i64> for i64 {
-  fn lower_borrowed(v: &i64) -> Number<'_> {
-    Self::lower(v)
-  }
-
-  fn storable_borrowed(_: &i64) -> Result<(), Unstorable> {
-    Ok(())
   }
 }
 

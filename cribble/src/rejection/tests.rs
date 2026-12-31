@@ -20,12 +20,31 @@ fn a_refusal_names_the_member_and_the_way_out() {
       "`Issue.title` has no operator of that name",
     ),
     (
+      Rejection::Unknown(UnknownRejection {
+        field: FieldPath::new(of, Issue::FILED.at()),
+      }),
+      "`Issue.filed` has no member or operator of that name",
+    ),
+    (
+      Rejection::Unknown(UnknownRejection {
+        field: FieldPath::new(of, Issue::PARTS.at()),
+      }),
+      "`Issue.parts` has no operator of that name",
+    ),
+    (
       Rejection::Null(NullRejection { field, ask }),
       "`Issue.title`, `notIn`: no null here. Leave it out for no condition; write `isNull: true` to ask for null",
     ),
     (
       Rejection::Null(NullRejection { field, ask: None }),
       "`Issue.title`: no null here. Leave it out for no condition; write `isNull: true` to ask for null",
+    ),
+    (
+      Rejection::Null(NullRejection {
+        field: FieldPath::new(of, Issue::SHIFT.at()),
+        ask: Some(Ask::End),
+      }),
+      "`Issue.shift`, `end`: a range has both of its ends, and neither is null",
     ),
     (
       Rejection::Operand(OperandRejection {

@@ -1,0 +1,159 @@
+Each<F>
+  any: F
+  all: F
+  none: F
+  isEmpty: Boolean
+  count: Ordered<Int>
+EachOrNull<F>
+  isNull: Boolean
+  any: F
+  all: F
+  none: F
+  isEmpty: Boolean
+  count: Ordered<Int>
+Equal<T>
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+EqualOrNull<T>
+  isNull: Boolean
+  differsFrom: T
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+Flags<T>
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  hasAll: T
+  hasAny: T
+  hasNone: T
+FlagsOrNull<T>
+  isNull: Boolean
+  differsFrom: T
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  hasAll: T
+  hasAny: T
+  hasNone: T
+Items<T, F>
+  has: T
+  hasAll: [T!]
+  hasAny: [T!]
+  withinSet: [T!]
+  any: F
+  all: F
+  none: F
+  isEmpty: Boolean
+  count: Ordered<Int>
+ItemsOrNull<T, F>
+  isNull: Boolean
+  has: T
+  hasAll: [T!]
+  hasAny: [T!]
+  withinSet: [T!]
+  any: F
+  all: F
+  none: F
+  isEmpty: Boolean
+  count: Ordered<Int>
+Matching<T>
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  lt: T
+  le: T
+  gt: T
+  ge: T
+  startsWith: String
+  endsWith: String
+  contains: String
+  asciiCi: Boolean
+  matches: String
+MatchingOrNull<T>
+  isNull: Boolean
+  differsFrom: T
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  lt: T
+  le: T
+  gt: T
+  ge: T
+  startsWith: String
+  endsWith: String
+  contains: String
+  asciiCi: Boolean
+  matches: String
+Ordered<T>
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  lt: T
+  le: T
+  gt: T
+  ge: T
+OrderedOrNull<T>
+  isNull: Boolean
+  differsFrom: T
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  lt: T
+  le: T
+  gt: T
+  ge: T
+Span<T>
+  start: T!
+  end: T!
+Stretch<T>
+  overlaps: Span<T>
+  encloses: Span<T>
+  enclosedBy: Span<T>
+StretchOrNull<T>
+  isNull: Boolean
+  overlaps: Span<T>
+  encloses: Span<T>
+  enclosedBy: Span<T>
+Textual<T>
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  lt: T
+  le: T
+  gt: T
+  ge: T
+  startsWith: String
+  endsWith: String
+  contains: String
+  asciiCi: Boolean
+TextualOrNull<T>
+  isNull: Boolean
+  differsFrom: T
+  eq: T
+  ne: T
+  in: [T!]
+  notIn: [T!]
+  lt: T
+  le: T
+  gt: T
+  ge: T
+  startsWith: String
+  endsWith: String
+  contains: String
+  asciiCi: Boolean
+To<F>
+  is: F
+  isFound: Boolean
+Direction = ASC | DESC
+Nulls = FIRST | LAST

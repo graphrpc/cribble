@@ -343,9 +343,7 @@ fn is_relation(hop: Hop) -> bool {
 pub(crate) fn through(at: Steps, by: Quant, inside: Option<RawFilter>) -> RawFilter {
   match inside {
     Some(inside) => inside.through(at, by),
-    None => RawFilter::made(Global, |_| {
-      Ok(Said::Through(ThroughSaid { at, by, len: 0 }))
-    }),
+    None => RawFilter::by(Global, |out| out.through(0, at, by)),
   }
 }
 

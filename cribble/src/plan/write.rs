@@ -7,7 +7,7 @@
 use super::*;
 use crate::{
   Ask, BadValue, Cost, FieldPath, HoldsForm, KindName, Limit, Limits, ListKind, OpSet, Policy, Use,
-  filter::{Given, Made, Said, TestSaid, ThroughSaid},
+  filter::{Fault, Given, Made, Said, TestSaid, ThroughSaid, WrongSaid},
   kind,
   meta::leaves,
   number::Limbs,
@@ -263,8 +263,23 @@ impl<A: Allocator + Clone> Walk<'_, A> {
         Said::Any(any) => self.group(at, any.len(), here, neg, neg),
         Said::Test(test) => self.test(&test, here, neg),
         Said::Through(through) => self.through(at, &through, here, neg),
+        Said::Wrong(wrong) => Err(self.wrong(&wrong, here, neg)?),
       };
     }
+  }
+
+  /// Why what a client wrote there is refused, if the policy lets the member or the relation be asked
+  /// at all: of one that it does not, nothing else is said.
+  fn wrong(&mut self, said: &WrongSaid, here: &Here, neg: bool) -> Result<Rejection, Rejection> {
+    if let Some(usage) = said.usage() {
+      self.names.ask(said.at(), here, usage.turned(neg))?
+    }
+    let field = here.path(said.at());
+    Ok(match said.fault() {
+      Fault::Null(ask) => Rejection::Null(NullRejection::new(field, ask)),
+      Fault::Unfolded(ask) => Rejection::Unfolded(UnfoldedRejection::new(field, ask)),
+      Fault::Unknown => Rejection::Unknown(UnknownRejection::new(field)),
+    })
   }
 
   /// Writes the one answer that every row has, where something has to stand.

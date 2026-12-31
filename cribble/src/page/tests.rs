@@ -29,6 +29,24 @@ fn a_page_lies_beyond_its_token_in_its_own_way() {
 }
 
 #[test]
+fn a_page_is_filled_by_the_names_of_its_fields() {
+  let mut page = Paging::default();
+  assert_eq!(
+    (page.first(), page.after(), page.last(), page.before()),
+    (None, None, None, None)
+  );
+  page
+    .set_first(Some(1))
+    .set_after(Some("a"))
+    .set_last(Some(2))
+    .set_before(Some("b"));
+  assert_eq!(
+    (page.first(), page.after(), page.last(), page.before()),
+    (Some(1), Some(&"a"), Some(2), Some(&"b"))
+  )
+}
+
+#[test]
 fn a_page_prints_no_token() {
   let first = Take::first(3).after("s3cret");
   let last = Take::last(3).before("s3cret");

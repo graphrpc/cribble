@@ -91,6 +91,9 @@ fn items(input: TokenStream, of: fn(&DeriveInput) -> Items) -> TokenStream {
 ///   the rule.
 /// - **`borrows = inner` says that every value of the inside is one of its own.** Of a type with a rule
 ///   that is not so, and an operand that breaks the rule finds nothing, in silence.
+/// - **Its own values are borrowed too, and so a client may send them.** The one exception is a type
+///   over a parameter `T`, or over a type that a trait names for one, that says `borrows = inner`: it
+///   borrows what its inside does, and itself it does not.
 ///
 /// [`Scalar`]: https://docs.rs/cribble/latest/cribble/trait.Scalar.html
 /// [`LiftIn`]: https://docs.rs/cribble/latest/cribble/trait.LiftIn.html

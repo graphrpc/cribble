@@ -48,7 +48,7 @@ pub use octets::{Blob, Octets, OctetsIn};
 pub use ops::OpSet;
 pub use path::{Path, Steps};
 pub use row::{Cell, Row};
-pub use scalar::{Lift, LiftIn, Scalar};
+pub use scalar::{Borrows, Lift, LiftIn, Scalar};
 pub use settings::{NullOrder, Settings};
 pub use shape::{Compared, Item, List, ListKind, ListOf, Nullable, Set, SetOf, Shape};
 pub use value::{BadKind, BadValue, Nanos, Unstorable, ValueRef};
@@ -69,6 +69,9 @@ mod field;
 mod filter;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod gate;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub mod input;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod link;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -99,13 +102,14 @@ mod request;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use {
   backend::{Answer, Profile, Projection, Reason, Seal, SealError},
-  borrowed::{Borrowed, Borrows},
+  borrowed::Borrowed,
   check::{RowError, RowFault, check_row},
   checked::Checked,
   cost::Cost,
   field::FieldPath,
-  filter::{AsciiCi, Count, Filter, Ranged},
+  filter::{AsciiCi, Count, Filter, Ranged, read::FilterInput},
   gate::Gate,
+  input::{Filterable, InputFor, Sortable},
   layers::LinkBy,
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
   matcher::Matcher,
@@ -127,6 +131,15 @@ pub use {
   },
   request::{RawSortKey, Request, SortKey, Wanted},
 };
+
+/// What a client sends, piece by piece: the [`Reader`](read::Reader) that a [`FilterInput`] hands its
+/// fields to, and that [`Gate::read_with`] gives to whoever decodes a message without a struct.
+/// An input of a service's own implements [`Operators`](read::Operators).
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub mod read {
+  pub use crate::filter::read::{Group, Operators, Reader, Values};
+}
 
 mod sealed {
   /// Only this crate says what is one.

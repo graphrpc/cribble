@@ -10,8 +10,8 @@ use cribble_model::{
 use proc_macro2::{Span, TokenStream};
 use quote::ToTokens;
 use syn::{
-  Data, DataEnum, DeriveInput, Error, Fields, GenericParam, Generics, Ident, LitInt, LitStr,
-  Member, Result, Type, TypePath, ext::IdentExt, meta::ParseNestedMeta,
+  Data, DataEnum, DeriveInput, Error, Fields, GenericParam, Ident, LitInt, LitStr, Member, Result,
+  Type, ext::IdentExt, meta::ParseNestedMeta,
 };
 
 /// `#[derive(cribble::Scalar)]`: the items of an enum, of a type over one other, or of a set of
@@ -330,7 +330,8 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     Some((codec, _)) => codec.as_ref(),
     None => Some(&ty),
   };
-  let open = speaks.is_some_and(|ty| is_open(ty, &input.generics));
+  let head = shared.head(input);
+  let open = speaks.is_some_and(|ty| head.is_open(ty));
   if let Some(at) = word("borrows").filter(|_| open && shared.allocator.is_some()) {
     return Err(Error::new(
       at,
@@ -384,7 +385,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     Error::new(at.unwrap_or(input.ident.span()), &why)
   })?;
   let parts = NewtypeParts {
-    head: shared.head(input),
+    head,
     field: (member, ty),
     codec,
     skipped,
@@ -392,23 +393,6 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     asked,
   };
   Ok(write_newtype(&model, &parts, &shared.cribble))
-}
-
-/// Whether the type is a parameter, or what a trait names for one: then the compiler does not know
-/// which traits it has not.
-fn is_open(ty: &Type, generics: &Generics) -> bool {
-  match ty {
-    Type::Group(of) => is_open(&of.elem, generics),
-    Type::Paren(of) => is_open(&of.elem, generics),
-    Type::Path(TypePath {
-      qself: Some(of), ..
-    }) => is_open(&of.ty, generics),
-    Type::Path(TypePath { path, .. }) => {
-      let first = path.segments.first().map(|s| &s.ident);
-      generics.type_params().any(|p| Some(&p.ident) == first)
-    }
-    _ => false,
-  }
 }
 
 /// `flags(READ = 1, WRITE = 2)`: each name, its flag, and where the bits stand.

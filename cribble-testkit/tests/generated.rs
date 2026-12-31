@@ -96,6 +96,26 @@ mod generated {
   include!("generated/rows.rs");
 }
 
+mod setters {
+  use cribble::input::*;
+  use std::fmt::Debug;
+
+  include!("generated/setters.rs");
+}
+
+/// Whoever decodes a wire begins with nothing, and knows an input by the names of its fields alone.
+#[test]
+fn an_input_is_filled_by_the_names_of_its_fields() {
+  let mut filled = vec![];
+  setters::fill(|input| filled.push(format!("{input:?}")));
+  let inputs = cribble_model::inputs().iter().map(|input| {
+    let fields = input.fields().map(|f| format!("{}: null", f.rust()));
+    let fields: Vec<_> = fields.collect();
+    format!("{} {{ {} }}", input.name(), fields.join(", "))
+  });
+  assert_eq!(filled, inputs.collect::<Vec<_>>())
+}
+
 #[test]
 fn the_items_are_whole() {
   use rows::*;

@@ -29,3 +29,9 @@
 - A `u8` may hold flags, like every other integer.
 - `#[derive(cribble::Entity)]` and `#[derive(cribble::Composite)]`. `Field` says which type of a field speaks for itself, and with packvec's vectors, sets and pointers it goes through every layer.
 - `check_row` holds what a row gives against what its type says, for the tests of rows that are written by hand.
+- What a client sends: a struct of the service's own that implements `FilterInput`, with one of `cribble::input` for each member. `Gate::read` makes a request of it, under the gate's limits and before any memory is asked.
+- The same out of a message, piece by piece and without a struct: `Gate::read_with`, and `cribble::read` with the `Reader` that it hands over.
+- `InputFor`, `Filterable` and `Sortable` name the input of a field's type, the filter of an entity or a composite, and the order of an entity.
+- `SortKey::sorted` turns a sort key as a client says, and `Request::order` takes whatever becomes one.
+- An input is filled by the names of its fields, and so is a `Paging`: `default()` says nothing, and each field has a `with_` and a `set_`.
+- Every codec here lends its own values, in each tier. One that is written by hand says so by `Borrows`, if a client may send its values.

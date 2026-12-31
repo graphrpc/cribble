@@ -41,6 +41,33 @@ pub enum Use {
   },
 }
 
+impl Use {
+  /// The same under `not`, if `neg` says so. A condition on the one row that a relation leads to has
+  /// no sign: whatever it says, that row has to be there.
+  pub(crate) const fn turned(self, neg: bool) -> Self {
+    match self {
+      Self::Test(TestUse {
+        op,
+        negated,
+        folded,
+      }) => Self::Test(TestUse::new(op, negated != neg, folded)),
+      Self::Inside(InsideUse { by, negated }) => Self::Inside(InsideUse::new(
+        by,
+        negated != neg && !matches!(by, Quant::Is),
+      )),
+      Self::Order | Self::Cursor(_) => self,
+    }
+  }
+
+  /// The same test on a text whose case is not looked at.
+  pub(crate) const fn folded(self) -> Self {
+    match self {
+      Self::Test(TestUse { op, negated, .. }) => Self::Test(TestUse::new(op, negated, true)),
+      _ => self,
+    }
+  }
+}
+
 impl fmt::Display for Use {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
