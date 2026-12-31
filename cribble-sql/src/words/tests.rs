@@ -51,6 +51,20 @@ fn a_way_has_eight_steps_at_most() {
 }
 
 #[test]
+fn a_way_leads_into_the_elements_of_one_collection() {
+  let (list, rest) = (member(1).then(member(2)), member(3).then(relation(0)));
+  assert_eq!(behind(list, list.then(rest)), Some(rest));
+  assert_eq!(behind(list, list), Some(Steps::NONE));
+  let others = [
+    Steps::NONE,
+    member(1),
+    member(2).then(rest),
+    member(1).then(relation(2)).then(rest),
+  ];
+  assert!(others.iter().all(|way| behind(list, *way).is_none()));
+}
+
+#[test]
 fn what_answers_one_question_stands_together() {
   let all = [
     (member(1), Said::Column("b")),
