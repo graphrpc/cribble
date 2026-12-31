@@ -198,7 +198,7 @@ pub(crate) const NAMES: [&str; 20] = [
   "_",
   "1st",
   "seen_",
-  "a_column_with_a_name_of_thirty1",
+  "a_column_with_a_name_of_thirty",
   "a_column_with_a_name_of_thirty1_and_more_than_that_and_more_still",
   "cribble-values",
 ];

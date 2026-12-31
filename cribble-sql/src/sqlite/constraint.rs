@@ -20,6 +20,9 @@ mod tests;
 /// is unique among all tables of a schema, so there it would need the table's as well.
 const LONGEST: usize = 63;
 
+/// What the name of a column's check begins with.
+const BEGINS: &str = "cribble ";
+
 /// The name of a column's check: `cribble <column> <word>`, 63 bytes at most. That of the check of its
 /// values is `cribble-values <column>`.
 ///
@@ -64,7 +67,7 @@ impl fmt::Write for Bytes {
 pub(crate) fn is_level(a: &str, b: &str) -> bool {
   fn begins(name: &str) -> impl Iterator<Item = char> {
     let shown = |c| if is_letter(c) { c } else { '_' };
-    name.chars().map(shown).take(21)
+    name.chars().map(shown).take(SHOWN - HASH)
   }
 
   hash(a) == hash(b) && begins(a).eq(begins(b))
@@ -78,15 +81,18 @@ pub(crate) fn hash(name: &str) -> u32 {
 }
 
 /// The most letters of a plain column for which every such name shows all of them: the longest word
-/// has 25.
-pub(crate) const SHOWN: usize = 30;
+/// has 25, and a blank before it.
+pub(crate) const SHOWN: usize = LONGEST - BEGINS.len() - 26;
+
+/// What a hash takes: `~` and eight hex digits.
+const HASH: usize = 9;
 
 impl fmt::Display for CheckName<'_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let Self { column, storage } = self;
     let word = fmt::from_fn(|f| storage.map_or(Ok(()), |storage| write!(f, " {storage}")));
     let begins = match storage {
-      Some(_) => "cribble ",
+      Some(_) => BEGINS,
       None => "cribble-values ",
     };
     let mut around = Bytes(0);
@@ -96,7 +102,7 @@ impl fmt::Display for CheckName<'_> {
     if is_plain(column) && column.len() <= room {
       f.write_str(column)?
     } else {
-      for c in column.chars().take(room.saturating_sub(9)) {
+      for c in column.chars().take(room.saturating_sub(HASH)) {
         f.write_char(if is_letter(c) { c } else { '_' })?
       }
       write!(f, "~{:08x}", hash(column))?
