@@ -9,6 +9,8 @@ documentation = "https://docs.rs/cribble-rusqlite"
 description = "Runs cribble's SQL on rusqlite."
 keywords = ["cribble", "query"]
 categories = ["database"]
+# Empty yet; unpublished until the rusqlite runner is implemented.
+publish = false
 
 [package.metadata.docs.rs]
 all-features = true
