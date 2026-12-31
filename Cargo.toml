@@ -25,7 +25,7 @@ cribble-derive = { path = "cribble-derive", version = "=0.0.0" }
 cribble-model = { path = "cribble-model", version = "=0.0.0", default-features = false }
 cribble-sql = { path = "cribble-sql", version = "=0.0.0", default-features = false }
 
-# Text and bytes in the public API. A commit until 0.2 is on crates.io.
+# Text and bytes in the public API.
 packvec = { version = "0.2", default-features = false }
 # Getters and builders, and structs for the variants of an enum.
 vitrina = { version = "0.1.4", default-features = false }
