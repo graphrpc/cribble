@@ -798,7 +798,7 @@ fn wrong() -> Filter<Issue> {
 
 #[cfg(case_a_text_for_one_that_folds)]
 fn wrong() -> Filter<Issue> {
-  Issue::EMAIL.borrowed().is_in(["Bob@X.org"])
+  Issue::EMAIL.borrowed().is_in(["MiXeD"])
 }
 
 #[cfg(case_a_value_of_another_newtype)]
