@@ -11,6 +11,8 @@
 //! case_a_search_in_numbers: E0277, "these operators do not exist on the kind", at "ops = textual)] // of a number"
 //! case_flags_of_a_text: E0277, "these operators do not exist on the kind", at "flags(READ = 1))] // of a text"
 //! case_a_flag_that_is_too_wide: "literal out of range for `u8`", at "WIDE"
+//! case_all_bits_over_an_i64: E0080, "`all_bits` is for a `u64`", at "all_bits)] // of a sign"
+//! case_all_bits_over_a_parameter: E0080, "`all_bits` is for a `u64`"
 //! case_a_newtype_that_borrows_unasked: E0277, "this operand cannot be borrowed for `Secret`"
 //! case_borrowed_bytes_of_one_length: E0080, "bytes of one length are borrowed from an array of that length alone"
 //! case_made_on_the_heap_alone: E0277, "`String` cannot be made in the memory of `&Metered`"
@@ -1071,6 +1073,23 @@ mod over_a_parameter {
 
   // told as soon as something asks for its metadata, as every member does
   const _: Option<&EnumMeta> = <Kept<u8>>::ENUM;
+}
+
+#[cfg(case_all_bits_over_an_i64)]
+#[derive(cribble::Scalar)]
+#[cribble(all_bits)] // of a sign
+struct Hash(i64);
+
+#[cfg(case_all_bits_over_a_parameter)]
+mod all_bits_over_a_parameter {
+  use super::*;
+
+  #[derive(cribble::Scalar)]
+  #[cribble(all_bits)]
+  struct Hash<T: Scalar<Value = T>>(T);
+
+  // told as soon as something asks what it holds, as every member does
+  const _: Holds = <Hash<u32>>::HOLDS;
 }
 
 #[cfg(case_a_field_without_a_default)]

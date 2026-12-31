@@ -13,6 +13,7 @@ mod tests;
 
 /// Every word of cribble's derives, and what it stands on.
 const WORDS: &[(&str, &str)] = &[
+  ("all_bits", "a member or a type over one other"),
   ("allocator", "a type"),
   ("as", "a field"),
   ("backref", "an entity"),

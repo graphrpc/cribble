@@ -26,6 +26,9 @@ pub enum HoldsForm {
     signed: bool,
     /// Its bits, the sign's counted.
     bits: u32,
+    /// Whether it is said to use all of them: see [`Holds::with_all_bits`].
+    #[view(get(rename = uses_all_bits))]
+    all_bits: bool,
   },
   /// A decimal, always signed.
   Decimal {
@@ -56,12 +59,29 @@ impl Holds {
 
   /// An integer of that many bits, zero or above.
   pub const fn unsigned(bits: u32) -> Self {
-    Self(HoldsForm::Integer(IntegerForm::new(false, bits)))
+    Self(HoldsForm::Integer(IntegerForm::new(false, bits, false)))
   }
 
   /// An integer of that many bits, the sign's counted.
   pub const fn signed(bits: u32) -> Self {
-    Self(HoldsForm::Integer(IntegerForm::new(true, bits)))
+    Self(HoldsForm::Integer(IntegerForm::new(true, bits, false)))
+  }
+
+  /// With the word that a `u64` uses all its bits, as a hash does: half of its values lie above what
+  /// 64 bits with a sign have room for. It is a fact about the values, which whoever chooses a column
+  /// goes by, and nothing else changes with it. `#[cribble(all_bits)]` says it on a member, or on a
+  /// type over one other.
+  #[must_use]
+  pub const fn with_all_bits(self) -> Self {
+    let HoldsForm::Integer(IntegerForm {
+      signed: false,
+      bits: 64,
+      ..
+    }) = self.0
+    else {
+      panic!("`all_bits` is for a `u64`: every other number has a column with room for all of it")
+    };
+    Self(HoldsForm::Integer(IntegerForm::new(false, 64, true)))
   }
 
   /// A decimal of `digits` in all, `scale` of them after the point. It never equals an integer's,
@@ -96,9 +116,17 @@ impl Holds {
     match (self.0, other.0) {
       (HoldsForm::Unstated, HoldsForm::Unstated) => true,
       (
-        HoldsForm::Integer(IntegerForm { signed: a, bits: b }),
-        HoldsForm::Integer(IntegerForm { signed: c, bits: d }),
-      ) => a == c && b == d,
+        HoldsForm::Integer(IntegerForm {
+          signed: a,
+          bits: b,
+          all_bits: c,
+        }),
+        HoldsForm::Integer(IntegerForm {
+          signed: d,
+          bits: e,
+          all_bits: f,
+        }),
+      ) => a == d && b == e && c == f,
       (
         HoldsForm::Decimal(DecimalForm {
           digits: a,

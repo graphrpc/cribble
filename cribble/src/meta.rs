@@ -138,6 +138,14 @@ impl MemberMeta {
     self
   }
 
+  /// With the word that its values use all the bits of a `u64`, as [`Holds::with_all_bits`] says it;
+  /// of a collection, those of an element.
+  #[must_use]
+  pub const fn with_all_bits(mut self) -> Self {
+    self.facts = self.facts.with_holds(self.holds().with_all_bits());
+    self
+  }
+
   /// With a place for its nulls in an order that names none.
   #[must_use]
   pub const fn with_nulls(mut self, nulls: NullPlace) -> Self {

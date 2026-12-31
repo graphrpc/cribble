@@ -45,6 +45,9 @@ pub struct NewtypeModel {
   /// What can be asked of it, where that is not what can be asked of its inside.
   #[view(default, option, with, skip(ref, ref_mut))]
   ops: Option<Ops>,
+  /// Whether its values use all the bits of a `u64`.
+  #[view(default, get(rename = uses_all_bits), with)]
+  all_bits: bool,
   /// Whether an operand that is borrowed for its inside stands for a value of it.
   #[view(default, get(rename = borrows_inner), with(rename = with_borrows_inner))]
   borrows: bool,
@@ -99,7 +102,8 @@ impl NewtypeModel {
         flag.bits,
       )));
     }
-    let alone = self.words.is_none() && self.skipped.is_empty() && !self.borrows;
+    let is_said = self.words.is_some() || self.borrows || self.all_bits;
+    let alone = !is_said && self.skipped.is_empty();
     if !self.flags.is_empty() && !alone {
       return Err(ModelError::Flags(FlagsError::new(definition())));
     }

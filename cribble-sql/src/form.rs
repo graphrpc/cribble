@@ -275,7 +275,7 @@ impl Values {
     }
   }
 
-  /// The nearer word wins: the column's own, else the set's, else the default.
+  /// The nearer word wins: the column's own, else the type's, else the set's, else the default.
   fn form(self, named: Option<Storage>, set: SetWide) -> Result<Form, Unfit> {
     let storage = match named {
       Some(storage) => storage,
@@ -297,6 +297,7 @@ impl Values {
       (KindName::Number, HoldsForm::Unstated) => return Err(Unfit::NoWidth),
       (KindName::Number, HoldsForm::Flags(_)) => Storage::I64,
       (KindName::Number, HoldsForm::Integer(of)) => match (of.signed(), of.bits()) {
+        (false, 64) if of.uses_all_bits() => Storage::unsigned(64),
         (false, 64) => set.u64s.unwrap_or(Storage::I64),
         (_, ..=64) => Storage::I64,
         (true, bits) => Storage::signed(bits),
@@ -596,7 +597,12 @@ impl Form {
 
   /// What the type holds, where its values are numbers and the form does not say it.
   pub(crate) fn holds(&self) -> Option<Holds> {
-    let (own, holds) = (self.storage.holds()?, self.of.holds);
+    let own = self.storage.holds()?;
+    let holds = match self.of.holds.form() {
+      // that all bits are used has chosen a form, and says no more of the numbers
+      HoldsForm::Integer(of) if of.uses_all_bits() => Holds::unsigned(of.bits()),
+      _ => self.of.holds,
+    };
     (holds != Holds::UNSTATED && holds != own).then_some(holds)
   }
 
@@ -626,7 +632,8 @@ impl Form {
   }
 
   /// The form of a member's column, or of an element's if the member is a collection. The column's
-  /// own word wins over the set's, and that over the default.
+  /// own word wins over the type's, which is `all_bits`, that over the set's, and that over the
+  /// default.
   ///
   /// It has room for each value of the type, but for these, which [`write`](Self::write) refuses:
   ///

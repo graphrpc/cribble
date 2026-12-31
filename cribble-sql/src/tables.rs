@@ -49,9 +49,9 @@ impl<D: Dialect, A: Allocator + Clone> Builder<D, A> {
     self
   }
 
-  /// The form of every `u64` that no table says otherwise. By default it is [`Storage::I64`], which
-  /// has no room above 2^63 - 1: a larger one is refused when it is written.
-  /// `Storage::unsigned(64)` has room for each.
+  /// The form of every `u64` that nothing nearer speaks for: a table by [`Table::stored`], or the
+  /// field or its type by `#[cribble(all_bits)]`, which is `Storage::unsigned(64)`. By default it is
+  /// [`Storage::I64`], which has no room above 2^63 - 1: a larger one is refused when it is written.
   #[must_use]
   pub fn with_u64s(mut self, form: Storage) -> Self {
     self.wide = self.wide.with_u64s(form);

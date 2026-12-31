@@ -1045,6 +1045,90 @@ macro_rules! listed {
   }};
 }
 
+/// A `u64` that uses all its bits has a form with room for each, in a list as well. A table that says
+/// another has its way, and the text tells it like every `u64` in an integer.
+#[test]
+fn a_u64_that_uses_all_its_bits() {
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(all_bits)]
+  struct ContentHash(u64);
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct File {
+    #[cribble(key)]
+    id: u64,
+    #[cribble(all_bits)]
+    hash: Option<u64>,
+    #[cribble(all_bits)]
+    parts: Vec<u64>,
+    whole: ContentHash,
+  }
+
+  let columns = |set: Builder<Sqlite>, table: Table<File>| {
+    let text = text(set.with(table), NullOrder::Smallest);
+    let read = text.parse::<Schema>().map(|schema| schema.to_string());
+    assert_eq!(read.as_deref(), Ok(text.as_str()));
+    let columns = text
+      .lines()
+      .filter_map(|line| line.strip_prefix("  column "));
+    columns.map(String::from).collect::<Vec<_>>()
+  };
+  let files = || Table::new(Name::<File>::new("file"));
+  let set = || Tables::builder(Sqlite);
+  let mut expected = [
+    "hash member hash storage u64 null",
+    "id member id storage i64 holds u64 not-null",
+    "whole member whole storage u64 not-null",
+    "file_id parent id storage i64 holds u64 not-null",
+    "position position storage i64 not-null",
+    "value value storage u64 not-null",
+  ];
+  assert_eq!(columns(set(), files()), expected);
+  // the word for the whole set is further away
+  let all = set().with_u64s(Storage::I64);
+  assert_eq!(columns(all, files()), expected);
+  expected[2] = "whole member whole storage i64 holds u64 not-null";
+  let files = files().stored(File::WHOLE, Storage::I64);
+  assert_eq!(columns(set(), files), expected);
+
+  // a key and what refers to it say it alike, which is told, and which a type does for both
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Piece {
+    #[cribble(key)]
+    hash: ContentHash,
+    #[cribble(ref(before = Piece))]
+    before_hash: Option<ContentHash>,
+    #[cribble(ref(first = Leaf))]
+    leaf: u64,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Leaf {
+    #[cribble(key, all_bits)]
+    hash: u64,
+  }
+
+  let set = |table: fn(Table<Piece>) -> Table<Piece>| {
+    let pieces = table(Table::new(Name::new("piece")));
+    set()
+      .with(pieces)
+      .with(Table::new(Name::<Leaf>::new("leaf")))
+      .build()
+  };
+  let told: Vec<_> = set(|table| table)
+    .unwrap_err()
+    .iter()
+    .map(|fault| fault.to_string())
+    .collect();
+  let apart = "piece: Piece.first compares Piece.leaf, stored as `i64`, with Leaf.hash, stored as \
+               `u64`: no two cells would be equal";
+  assert_eq!(told, [apart]);
+  assert!(set(|table| table.stored(Piece::LEAF, Storage::unsigned(64))).is_ok())
+}
+
 /// Whatever a database has to follow is a change of the text, in the line that is about it.
 #[test]
 fn every_change_shows() {
@@ -1066,6 +1150,12 @@ fn every_change_shows() {
     ("a width", whole.clone(), thing!({ x: i32 }), x),
     ("a sign", whole.clone(), thing!({ x: u64 }), x),
     ("a wider number", whole.clone(), thing!({ x: i128 }), x),
+    (
+      "all bits",
+      thing!({ x: u64 }),
+      thing!({ #[cribble(all_bits)] x: u64 }),
+      x,
+    ),
     ("a null", whole.clone(), thing!({ x: Option<i64> }), x),
     ("a type", whole.clone(), text.clone(), x),
     ("an instant", whole.clone(), thing!({ x: At }), x),

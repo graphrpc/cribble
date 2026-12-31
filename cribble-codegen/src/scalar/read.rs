@@ -278,7 +278,7 @@ fn wrong(
 
 const NEWTYPE: Place = Place {
   on: "a type over one other",
-  words: &["allocator", "borrows", "crate", "flags", "ops"],
+  words: &["all_bits", "allocator", "borrows", "crate", "flags", "ops"],
   again: &[],
 };
 
@@ -293,6 +293,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
   let (mut borrows, mut flags) = (false, vec![]);
   let said = errors.keep(NEWTYPE.read(&input.attrs, |word, meta| {
     match word {
+      "all_bits" => {}
       "borrows" => borrows = one_of(meta, "`borrows = inner`", &[("inner", true)])?,
       "flags" => flags = read_flags(meta)?,
       _ => shared.take(input, word, meta)?,
@@ -324,7 +325,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
   {
     let over =
       "says nothing of a set of flags, which lies over an integer and has operators of its own";
-    errors.keep(said.none_of(&["borrows", "ops"], over));
+    errors.keep(said.none_of(&["all_bits", "borrows", "ops"], over));
   }
   errors.tell()?;
   let Some((member, mut ty, mut codec)) = inside else {
@@ -369,6 +370,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
   let rust = ty.to_token_stream().to_string();
   let mut model = NewtypeModel::new(input.ident.to_string(), "", rust)
     .with_field(written(&member))
+    .with_all_bits(word("all_bits").is_some())
     .with_borrows_inner(borrows)
     .with_flags(flags.iter().map(|f| f.1.clone()).collect())
     .with_skipped(skipped.iter().map(|s| written(&s.0)).collect());
@@ -406,6 +408,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     skipped,
     flags: (input.vis.clone(), flags.into_iter().map(|f| f.0).collect()),
     asked,
+    all_bits: word("all_bits").unwrap_or_else(Span::call_site),
   };
   Ok(write_newtype(&model, &parts, &shared.cribble))
 }

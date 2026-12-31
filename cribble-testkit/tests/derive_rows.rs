@@ -18,6 +18,8 @@
 //! case_half_a_key: E0277, "is not the key that this reference names", at "Pair))] // by one member of two"
 //! case_nulls_on_never: E0080, "a member that is never null sorts no nulls", at "i64, // never null"
 //! case_max_on_a_number: E0080, "`max` is for text and bytes", at "i64, // no text"
+//! case_all_bits_on_a_u32: E0080, "`all_bits` is for a `u64`", at "u32, // no u64"
+//! case_all_bits_on_a_composite: E0080, "`all_bits` is for a `u64`", at "Tie, // no number"
 //! case_a_key_that_may_be_null: E0277, "is no key of `Unit`", at "key)] // of a null"
 //! case_a_key_of_a_list: E0277, "is no scalar", at "key)] // of a list"
 //! case_guarded_without_a_guard: E0277, "has no guard", at "guarded)] // by nobody"
@@ -51,9 +53,9 @@
 #![allow(unexpected_cfgs, dead_code)]
 
 use cribble::{
-  BadValue, Blob, Cell, Filter, Gate, GuardIn, Guarded, LiftIn, Link, List, ListKind, Many,
-  MemberMeta, Members, Memory, Meta, Nullable, Number, One, Path, PolicyWord, RawLink, Rejection,
-  Row, Scalar, Set, Settings, Steps, ValueRef, Whole, check_row, kind, ops,
+  BadValue, Blob, Cell, Filter, Gate, GuardIn, Guarded, HoldsForm, LiftIn, Link, List, ListKind,
+  Many, MemberMeta, Members, Memory, Meta, Nullable, Number, One, Path, PolicyWord, RawLink,
+  Rejection, Row, Scalar, Set, Settings, Steps, ValueRef, Whole, check_row, kind, ops,
   path::{Hop, Maybe},
 };
 use cribble_testkit::memory::Metered;
@@ -467,6 +469,65 @@ fn relation(r: &RawLink, steps: &dyn Fn(&Steps) -> String) -> String {
   )
 }
 
+/// One word on a member speaks for its value through every layer, and on a type for each member of
+/// it.
+#[test]
+fn all_bits_are_said_through_every_layer() {
+  #[derive(Clone, Copy, cribble::Scalar)]
+  #[cribble(all_bits)]
+  struct ContentHash(u64);
+
+  #[derive(Clone, Copy, cribble::Scalar)]
+  struct FileHash(ContentHash);
+
+  #[derive(cribble::Composite)]
+  struct Piece {
+    #[cribble(all_bits)]
+    hash: u64,
+    size: u64,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct File {
+    #[cribble(key)]
+    id: u64,
+    #[cribble(all_bits)]
+    alone: u64,
+    #[cribble(all_bits)]
+    or_null: Option<Arc<u64>>,
+    #[cribble(all_bits)]
+    many: Vec<Option<u64>>,
+    #[cribble(all_bits, nullable(as = u64))]
+    by_a_word: Option<u64>,
+    of_a_type: ContentHash,
+    over_that_type: Option<Vec<FileHash>>,
+    piece: Piece,
+  }
+
+  let said = |of: &Meta| -> Vec<&str> {
+    let is_said = |m: &&MemberMeta| match m.holds().form() {
+      HoldsForm::Integer(of) => of.uses_all_bits(),
+      _ => false,
+    };
+    of.members()
+      .iter()
+      .filter(is_said)
+      .map(MemberMeta::name)
+      .collect()
+  };
+  let all = [
+    "alone",
+    "or_null",
+    "many",
+    "by_a_word",
+    "of_a_type",
+    "over_that_type",
+  ];
+  assert_eq!(said(Meta::of::<File>()), all);
+  assert_eq!(said(Meta::of::<Piece>()), ["hash"]);
+}
+
 #[test]
 fn a_type_says_what_its_words_say() {
   assert_eq!(
@@ -872,6 +933,12 @@ struct Unit {
   #[cfg(case_max_on_a_number)]
   #[cribble(max = 3)]
   x: i64, // no text
+  #[cfg(case_all_bits_on_a_u32)]
+  #[cribble(all_bits)]
+  x: u32, // no u64
+  #[cfg(case_all_bits_on_a_composite)]
+  #[cribble(all_bits)]
+  x: Tie, // no number
 }
 
 /// The same by hand: a path to a member that may be null says so in its third place.

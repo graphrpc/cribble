@@ -173,6 +173,9 @@ pub struct Member {
   /// The longest value in bytes.
   #[view(option, with, skip(ref, ref_mut))]
   max: Option<u32>,
+  /// Whether its values use all the bits of a `u64`.
+  #[view(get(rename = uses_all_bits), with)]
+  all_bits: bool,
   /// Where nulls sort.
   #[view(option, with, skip(ref, ref_mut))]
   nulls: Option<NullPlace>,
@@ -203,6 +206,7 @@ impl Member {
       was: vec![],
       policy: PolicyWord::Unsaid,
       max: None,
+      all_bits: false,
       nulls: None,
       client_nulls: false,
       derived: vec![],

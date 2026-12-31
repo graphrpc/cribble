@@ -91,6 +91,7 @@ pub struct Facts {
   #[view(get(rename = is_keyed))]
   keyed: bool,
   /// What its numbers can be.
+  #[view(with(const))]
   holds: Holds,
   /// How long its text or its bytes can be.
   #[view(with(const))]

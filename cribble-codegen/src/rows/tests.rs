@@ -51,7 +51,7 @@ fn an_error_points_at_the_word_that_is_wrong() {
     composite("#[cribble(key(amount))]", "") => "key",
       "`key` stands on an entity or its member; on a composite stand `allocator`, `closed`, `context`, `crate`, `fields`, `join`, `name`, `ops`, `range`, `ref`, `was`";
     composite("", "#[cribble(unique)] code: i64") => "unique",
-      "`unique` stands on an entity or its member; on a member of a composite stand `as`, `bytes`, `client_nulls`, `derived`, `list`, `max`, `name`, `nullable`, `nulls`, `open`, `ref`, `restricted`, `set`, `skip`, `was`";
+      "`unique` stands on an entity or its member; on a member of a composite stand `all_bits`, `as`, `bytes`, `client_nulls`, `derived`, `list`, `max`, `name`, `nullable`, `nulls`, `open`, `ref`, `restricted`, `set`, `skip`, `was`";
     entity("#[cribble(name = \"\")]", "") => "\"\"",
       "\"\" is no name: a name is not empty and has no control character";
     entity("", "#[cribble(was = \"\")] title: String") => "\"\"",
@@ -69,7 +69,7 @@ fn an_error_points_at_the_word_that_is_wrong() {
     entity("", "#[cribble(client_nulls = true)] title: Option<String>") => "=", "this is written `client_nulls`";
     entity("", "#[cribble(unique(id))] title: String") => "(", "this is written `unique`";
     entity("", "#[cribble(regex)] title: String") => "regex",
-      "cribble does not have `regex` yet; on a member of an entity stand `as`, `bytes`, `client_nulls`, `derived`, `key`, `list`, `max`, `name`, `nullable`, `nulls`, `open`, `ref`, `restricted`, `set`, `skip`, `unique`, `was`";
+      "cribble does not have `regex` yet; on a member of an entity stand `all_bits`, `as`, `bytes`, `client_nulls`, `derived`, `key`, `list`, `max`, `name`, `nullable`, `nulls`, `open`, `ref`, `restricted`, `set`, `skip`, `unique`, `was`";
     entity("", "#[cribble(skip, max = 2)] title: String") => "max",
       "`max` says nothing of a field that is left out";
     composite("#[cribble(ops = textual)]", "") => "ops",
@@ -259,6 +259,7 @@ fn a_model_gives_the_items_of_the_derive() {
         .with_client_nulls(true),
       Member::new("codes", "Vec < Code >")
         .with_words(Words::List(Box::new(Words::As("codec :: Code".into())))),
+      Member::new("digest", "Option < u64 >").with_all_bits(true),
     ])
     .with_relations(vec![
       Relation::new(
@@ -323,6 +324,8 @@ fn a_model_gives_the_items_of_the_derive() {
         hash: Option<Vec<u8>>,
         #[cribble(list(as = codec::Code))]
         codes: Vec<Code>,
+        #[cribble(all_bits)]
+        digest: Option<u64>,
         #[cribble(skip)]
         open_in: Editor,
       }",
@@ -340,6 +343,8 @@ fn a_model_gives_the_items_of_the_derive() {
       ("natural_each :: < Option < i64 > >", "natural_each"),
       ("natural :: < String >", "natural"),
       ("natural_each :: < String >", "natural_each"),
+      ("natural :: < Option < u64 > >", "natural"),
+      ("natural_each :: < Option < u64 > >", "natural_each"),
     ],
   );
   let stay = Model::composite("Stay", "", Ops::Ordered)

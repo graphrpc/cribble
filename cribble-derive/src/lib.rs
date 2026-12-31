@@ -63,6 +63,7 @@ fn items(input: TokenStream, of: fn(&DeriveInput) -> Items) -> TokenStream {
 /// | `bytes` | the same field | it is one value of bytes, and no list of numbers |
 /// | `skip` | another field | no part of the value; `Default` fills it |
 /// | `borrows = inner` | a type over one other | what is borrowed for the inside is borrowed for it |
+/// | `all_bits` | a type over a `u64` | its values use all 64 bits, as a hash does: a table keeps it where each has room, and not in an integer with a sign |
 /// | `ops = equal` | an enum, a type over one other | what may be asked: `opaque` nothing, `equal`, `ordered`, or `textual` for a text |
 /// | `allocator = A` | a type with that parameter | a value is made in the memory of `A`; the type of the inner value does not depend on `A` otherwise |
 /// | `crate = path` | any | where cribble is, if a crate hands it on under another name |
@@ -176,6 +177,7 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 /// | `open`, `restricted` | everybody may ask for it, or whoever the policy lets |
 /// | `name = "title"`, `was = "subject"` | what a schema and a table call it, the field's name otherwise; a name that it had before, and that no other member or relation has or had |
 /// | `max = 200` | the most bytes of a value |
+/// | `all_bits` | the values of a `u64` use all 64 bits, as a hash does: a table keeps it where each has room, and not in an integer with a sign. A key and what refers to it say it alike, for which a type over the `u64` is the shorter way |
 /// | `nulls = first`, `nulls = last` | where its nulls sort |
 /// | `client_nulls` | a client may say where its nulls sort |
 /// | `derived(price, quantity)` | its value follows from those, and is stored all the same |

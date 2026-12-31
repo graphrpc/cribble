@@ -51,6 +51,7 @@ fn what_two_types_hold_is_compared_whole() {
     Holds::flags(7),
     Holds::flags(8),
     Holds::unsigned(63),
+    Holds::unsigned(64).with_all_bits(),
   ];
   for (i, a) in all.iter().enumerate() {
     for (j, b) in all.iter().enumerate() {
@@ -85,6 +86,40 @@ fn what_two_types_hold_is_compared_whole() {
     ],
     [Some(63), None, Some(128)]
   );
+}
+
+/// That all of its bits are used is a word about a `u64`, and changes neither which numbers it holds
+/// nor how one is written.
+#[test]
+fn a_u64_that_uses_all_its_bits_holds_the_same() {
+  let (plain, all) = (Holds::unsigned(64), Holds::unsigned(64).with_all_bits());
+  let is_said = |of: Holds| of.form().unwrap_integer().uses_all_bits();
+  assert_eq!((is_said(plain), is_said(all)), (false, true));
+  assert_eq!(all.with_all_bits(), all);
+  let facts = |of: Holds| (of.bits(), of.is_signed(), of.scale());
+  assert_eq!(facts(plain), facts(all));
+  for n in [-1, 0, 1, 1 << 63, u64::MAX.into(), 1 << 64] {
+    let written = |of| {
+      let mut out = [0; 8];
+      let len = stored::write(Number::int(n), of, &mut out).ok();
+      (len, out)
+    };
+    assert_eq!(written(plain), written(all), "{n}")
+  }
+  let others = [
+    Holds::UNSTATED,
+    Holds::unsigned(32),
+    Holds::unsigned(63),
+    Holds::unsigned(65),
+    Holds::unsigned(128),
+    Holds::signed(64),
+    Holds::decimal(19, 0),
+    Holds::flags(1),
+  ];
+  for other in others {
+    let is_refused = std::panic::catch_unwind(|| other.with_all_bits()).is_err();
+    assert!(is_refused, "{other:?}")
+  }
 }
 
 #[test]
@@ -135,7 +170,7 @@ fn a_type_states_how_long_it_is() {
   );
   let int = Holds::signed(64).form();
   assert!(int.is_integer() && !int.is_unstated() && HoldsForm::Unstated.is_unstated());
-  assert_eq!(int.unwrap_integer(), IntegerForm::new(true, 64));
+  assert_eq!(int.unwrap_integer(), IntegerForm::new(true, 64, false));
   assert_eq!(
     HoldsForm::Unstated.try_unwrap_integer(),
     Err(HoldsForm::Unstated)

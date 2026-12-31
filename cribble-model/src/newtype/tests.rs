@@ -11,6 +11,7 @@ fn a_new_one_holds_the_first_field_and_says_nothing_else() {
   assert_eq!((id.check(), id.path()), (Ok(()), "rows::UserId".into()));
   assert_eq!((id.field(), id.mask(), id.borrows_inner()), ("0", 0, false));
   assert_eq!((id.words(), id.ops(), id.allocator()), (None, None, None));
+  assert!(!id.uses_all_bits() && id.clone().with_all_bits(true).uses_all_bits());
   for words in [Words::As("Codec".into()), Words::Bytes] {
     assert_eq!(id.clone().with_words(words).check(), Ok(()));
   }
@@ -81,6 +82,7 @@ fn a_flag_has_a_bit_and_never_the_last() {
     read().with_words(Words::Bytes),
     read().with_skipped(vec!["1".into()]),
     read().with_borrows_inner(true),
+    read().with_all_bits(true),
   ] {
     let told = more.check().unwrap_err().to_string();
     assert!(

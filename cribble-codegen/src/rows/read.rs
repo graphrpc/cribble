@@ -85,6 +85,7 @@ const COMPOSITE: Place = Place {
 const OF_AN_ENTITY: Place = Place {
   on: "a member of an entity",
   words: &[
+    "all_bits",
     "as",
     "bytes",
     "client_nulls",
@@ -109,6 +110,7 @@ const OF_AN_ENTITY: Place = Place {
 const OF_A_COMPOSITE: Place = Place {
   on: "a member of a composite",
   words: &[
+    "all_bits",
     "as",
     "bytes",
     "client_nulls",
@@ -172,6 +174,7 @@ struct OnMember {
   was: Vec<LitStr>,
   policy: PolicyWord,
   max: Option<u32>,
+  all_bits: bool,
   nulls: Option<NullPlace>,
   client_nulls: bool,
   derived: Option<Named>,
@@ -384,6 +387,7 @@ impl OnMember {
       was: vec![],
       policy: PolicyWord::Unsaid,
       max: None,
+      all_bits: false,
       nulls: None,
       client_nulls: false,
       derived: None,
@@ -433,6 +437,7 @@ impl OnMember {
       (_, Some(_)) => PolicyWord::Restricted,
       _ => PolicyWord::Unsaid,
     };
+    on.all_bits = said.at("all_bits").is_some();
     on.client_nulls = said.at("client_nulls").is_some();
     on.key = said.at("key");
     on.unique = said.at("unique");
@@ -857,6 +862,7 @@ impl Rows<'_> {
       .with_access(Access::Field(on.field.to_string()))
       .with_was(on.was.iter().map(LitStr::value).collect())
       .with_policy(on.policy)
+      .with_all_bits(on.all_bits)
       .with_client_nulls(on.client_nulls)
       .with_derived(self.neutral(derived)?);
     if let Some(doc) = &on.doc {

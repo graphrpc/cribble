@@ -41,3 +41,4 @@
 - A matcher sorts by `compare`, gives a `Page` of rows by `page`, forward and backward, and the `PageToken` of a row by `token`.
 - `Cost` says how many sort keys were asked for, and how many references they pass.
 - The names of an enum's values, and their earlier ones, are held to what the names of types and members are: an empty one, or one with a control character, does not compile.
+- `Holds::with_all_bits` says that a `u64` uses all its bits, as a hash does, and `#[cribble(all_bits)]` says it on a member or on a type. Nothing in cribble goes by it: it is for whoever chooses a column.

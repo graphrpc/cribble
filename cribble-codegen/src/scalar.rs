@@ -38,6 +38,8 @@ struct NewtypeParts {
   flags: (Visibility, Vec<Ident>),
   /// Where the word stands that says what may be asked.
   asked: Span,
+  /// Where the word stands that says that all bits are used.
+  all_bits: Span,
 }
 
 impl NewtypeParts {
@@ -103,6 +105,7 @@ pub fn scalar_newtype(model: &NewtypeModel, options: &Options) -> Result<Items, 
       .collect::<Result<_, CodegenError>>()?,
     flags: (vis, flags.collect::<Result<_, _>>()?),
     asked: Span::call_site(),
+    all_bits: Span::call_site(),
   };
   let tokens = write_newtype(model, &parts, &cribble(of, options)?);
   Ok(Items::new(tokens, Vec::new(), parts.flags.1))
@@ -385,6 +388,7 @@ fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> 
   };
   let flags = write_flags(model, parts);
   let scalar = newtype_scalar(model, parts, cribble, &speaks);
+  let all_bits = model.uses_all_bits().then(|| read_once(head, cribble));
 
   let ty = head.ty();
   let (mut generics, alloc) = head.making();
@@ -433,6 +437,7 @@ fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> 
     #check
     #flags
     #scalar
+    #all_bits
 
     #[automatically_derived]
     #[allow(deprecated)]
@@ -443,6 +448,21 @@ fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> 
     #own
     #inner
   }
+}
+
+/// Reads what a type holds beside it, so that a wrong word is told there and not where a row holds the
+/// type. Of one with a parameter only a row can tell.
+fn read_once(head: &Head, cribble: &Path) -> Option<TokenStream> {
+  let (path, alias) = (&head.path, head.alias());
+  head.is_one().then(|| {
+    quote! {
+      #[allow(deprecated)]
+      const _: #cribble::Holds = {
+        #alias
+        <#path as #cribble::Scalar>::HOLDS
+      };
+    }
+  })
 }
 
 /// Out of a value: what its inside says, but where its own words say less.
@@ -458,9 +478,16 @@ fn newtype_scalar(
   let lowered = quote_spanned!(at=> #of::lower(&__value.#field));
   let (ops, holds, storable) = if model.flags().is_empty() {
     let ops = model.ops().map(|ops| operators(ops, cribble, parts.asked));
+    let mut holds = quote!(#of::HOLDS);
+    if model.uses_all_bits() {
+      // a call by its path, which stands at the word as a whole
+      let at = pointing(parts.all_bits);
+      let cribble = placed(cribble, at);
+      holds = quote_spanned!(at=> #cribble::Holds::with_all_bits(#holds))
+    }
     (
       ops.unwrap_or_else(|| quote!(#of::Ops)),
-      quote!(#of::HOLDS),
+      holds,
       quote_spanned!(at=> #of::storable(&__value.#field)),
     )
   } else {

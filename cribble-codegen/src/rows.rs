@@ -568,6 +568,9 @@ fn says(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
       let max = Literal::u32_unsuffixed(max);
       quote_spanned!(at=> .with_max(#max))
     });
+    let all_bits = said
+      .uses_all_bits()
+      .then(|| quote_spanned!(at=> .with_all_bits()));
     let nulls = said.nulls().map(|place| {
       let place = Ident::new(
         if place == NullPlace::First {
@@ -587,7 +590,7 @@ fn says(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
     let from = from.map(|from| Literal::usize_unsuffixed(parts.place(from)));
     let derived = (!said.derived().is_empty()).then(|| quote!(.with_derived(&[#(#from),*])));
     quote_spanned! {at=>
-      #constant.named(#name) #was #policy #max #nulls #client_nulls #derived
+      #constant.named(#name) #was #policy #max #all_bits #nulls #client_nulls #derived
     }
   });
   let relations = parts.relations.iter().map(|r| {

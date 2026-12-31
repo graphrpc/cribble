@@ -386,6 +386,17 @@ fn the_nearer_word() {
   assert_eq!(of(member::<u128>(), None), Ok(Storage::unsigned(128)));
   let list = Path::<(), cribble::List<u64>>::new(0).named("x");
   assert_eq!(of(list, None), Ok(Storage::unsigned(64)));
+  // what the type says of itself stands between the two
+  let marked = member::<u64>().with_all_bits();
+  for u64s in [None, Some(Storage::I64), Some(Storage::unsigned(64))] {
+    let set = u64s.map_or(SetWide::default(), |form| {
+      SetWide::default().with_u64s(form)
+    });
+    let of = |named| Form::of(&marked, named, set).map(|form| form.storage());
+    assert_eq!(of(None), Ok(Storage::unsigned(64)));
+    assert_eq!(of(Some(Storage::I64)), Ok(Storage::I64));
+    assert_eq!(of(Some(Storage::TextNumber)), Ok(Storage::TextNumber))
+  }
   let wrong = SetWide::default()
     .with_u64s(Storage::UnixS)
     .with_instants(Storage::I64);

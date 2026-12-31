@@ -24,7 +24,10 @@ fn an_error_points_at_the_word_that_is_wrong() {
     "enum State { #[cribble(store = name)] Todo }" => "store",
       "`store` stands on an enum; on a variant stand `name`, `number`, `unknown`, `was`";
     "#[cribble(name = \"a\")] struct Id(i64);" => "name",
-      "`name` stands on an entity, a composite, an enum, a member or a variant; on a type over one other stand `allocator`, `borrows`, `crate`, `flags`, `ops`";
+      "`name` stands on an entity, a composite, an enum, a member or a variant; on a type over one other stand `all_bits`, `allocator`, `borrows`, `crate`, `flags`, `ops`";
+    "#[cribble(all_bits)] enum State { Todo }" => "all_bits",
+      "`all_bits` stands on a member or a type over one other; on an enum stand `allocator`, `crate`, `name`, `ops`, `store`, `was`";
+    "#[cribble(all_bits = true)] struct Hash(u64);" => "=", "this is written `all_bits`";
     "struct Id(#[cribble(list)] i64);" => "list",
       "`list` stands on a member; on a scalar's field stand `as`, `bytes`, `skip`";
     "#[cribble(name = \"a\")] #[cribble(name = \"b\")] enum State { Todo }" => "name", "`name` is said twice";
@@ -44,7 +47,7 @@ fn an_error_points_at_the_word_that_is_wrong() {
     "enum State { #[cribble(number = 1u32)] Todo }" => "1u32",
       "a value's number is a whole number from 0 to 4294967295, without a suffix";
     "#[cribble(ops = textual, regex)] struct Id(String);" => "regex",
-      "cribble does not have `regex` yet; on a type over one other stand `allocator`, `borrows`, `crate`, `flags`, `ops`";
+      "cribble does not have `regex` yet; on a type over one other stand `all_bits`, `allocator`, `borrows`, `crate`, `flags`, `ops`";
   }
 }
 
@@ -163,6 +166,8 @@ fn an_error_points_at_the_flag_that_is_wrong() {
     "#[cribble(flags(READ = 1, READ = 2))] struct Rights(u32);" => "READ", "`Rights.READ` is there twice";
     "#[cribble(flags(READ = 1), ops = equal)] struct Rights(u32);" => "ops",
       "`ops` says nothing of a set of flags, which lies over an integer and has operators of its own";
+    "#[cribble(flags(READ = 1), all_bits)] struct Rights(u64);" => "all_bits",
+      "`all_bits` says nothing of a set of flags, which lies over an integer and has operators of its own";
     "#[cribble(flags(READ = 1))] struct Rights(#[cribble(as = Codec)] u32);" => "as",
       "a set of flags lies over an integer, which needs no word";
     "#[cribble(flags(READ = 1))] struct Rights<T>(u32, #[cribble(skip)] PhantomData<T>);" => "skip",
@@ -261,6 +266,11 @@ fn a_model_gives_the_items_of_the_derive() {
   same(
     "#[cribble(allocator = A, ops = equal)] struct Id<A: ::core::alloc::Allocator = Global> { text: crate::Text<A> }",
     scalar_newtype(&id.with_borrows_inner(false).with_ops(Ops::Equal), &options),
+  );
+  let hash = NewtypeModel::new("Hash", "", "u64").with_all_bits(true);
+  same(
+    "#[cribble(all_bits)] struct Hash(u64);",
+    scalar_newtype(&hash, &options),
   );
   let seen = NewtypeModel::new("Seen", "", "i64")
     .with_ops(Ops::Opaque)
