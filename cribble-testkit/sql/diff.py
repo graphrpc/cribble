@@ -24,13 +24,14 @@ STORED = {"s": lambda v: v, "n": lambda v: v, "t": lambda v: v // 1_000_000, "d"
 STEP = {"t": 1_000_000, "d": 100}
 ENDS = {"n": (-2**63, 2**63 - 1), "v": (-2**63, 2**63 - 1), "id": (-2**63, 2**63 - 1), "t": (-2**63 * 10**6, (2**63 - 1) * 10**6), "d": (-9999 * 100, 9999 * 100)}
 
-def rows(g, n):
+def rows(g, n, nul=True):
+    texts = TEXTS if nul else [s for s in TEXTS if "\0" not in s]
     out = []
     for i in range(1, n + 1):
         m = lambda f, p=0.2: None if g.random() < p else f()
-        lst = m(lambda: [dict(v=m(lambda: g.randrange(3)), u=m(lambda: g.choice(TEXTS))) for _ in range(g.randrange(4))])
+        lst = m(lambda: [dict(v=m(lambda: g.randrange(3)), u=m(lambda: g.choice(texts))) for _ in range(g.randrange(4))])
         a, b = g.randrange(4), g.randrange(4)
-        out.append(dict(id=i, s=m(lambda: g.choice(TEXTS)), n=m(lambda: g.choice([-2**63, -1, 0, 1, 2, 3, 2**63 - 1])), f=m(lambda: g.randrange(8)),
+        out.append(dict(id=i, s=m(lambda: g.choice(texts)), n=m(lambda: g.choice([-2**63, -1, 0, 1, 2, 3, 2**63 - 1])), f=m(lambda: g.randrange(8)),
             t=m(lambda: g.randrange(-3, 4) * 1_000_000), d=m(lambda: g.choice([-9999, -150, -1, 0, 1, 100, 150, 9999]) * 100),
             c=m(lambda: (g.randrange(2), m(lambda: g.randrange(2), 0.3))), r=(min(a, b), max(a, b)), l=lst))
     return out

@@ -1,0 +1,102 @@
+name: Postgres
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The SQL for Postgres against an evaluator that knows three values and no SQL, over the oldest
+  # and newest supported PostgreSQL major versions, with a hostile default collation (ICU en-US).
+  # Each flag puts one error back, which the same run then has to see as wrong rows.
+  postgres:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    name: postgres (${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "15"
+            # postgres:15.20
+            image: postgres@sha256:5d4ebd8c2a83b1322d09de54bbc5cf9aa452dad0437209204f6410603599b538
+          - version: "19"
+            # postgres:19.0
+            image: postgres@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=icu --icu-locale=en-US
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s
+          --health-timeout=2s
+          --health-retries=30
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: test
+      PGDATABASE: postgres
+    defaults:
+      run:
+        working-directory: cribble-testkit/sql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Client and server versions
+        run: |
+          command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+          psql --version
+          psql -X -t -A -c "SELECT version();"
+      - name: Every answer is the evaluator's
+        run: python3 -I postgres.py
+      - name: Every error that is put back is seen
+        env:
+          FLAGS: >-
+            --bare-eq --no-collation --octet-ends-with --bare-ends-with --locale-lower
+            --not-any-null --flags-any-eq --round-instant --round-decimal --check-range-only
+            --array-any-null --array-length --one-way --no-nulls-after --engine-nulls
+            --bad-key-pair --raw-nul --fold-first --row-value-always
+        run: |
+          mkdir -p outs
+          pids=()
+          flags=($FLAGS)
+          bad=0
+          run_one() {
+            local flag=$1 out="outs/${1#--}.txt"
+            if python3 -I postgres.py "$flag" > "$out" 2>&1; then
+              echo "::error::$flag is not seen"
+              return 1
+            fi
+            if ! grep -E 'wrong: [1-9]' "$out" > /dev/null; then
+              echo "::error::$flag fails in another way"
+              tail -n 30 "$out"
+              return 1
+            fi
+            echo "$flag is seen: $(grep -E 'wrong: [1-9]' "$out" | tr '\n' ' ')"
+          }
+          for flag in "${flags[@]}"; do
+            run_one "$flag" &
+            pids+=($!)
+            if [ "${#pids[@]}" -ge 4 ]; then
+              wait "${pids[0]}" || bad=1
+              pids=("${pids[@]:1}")
+            fi
+          done
+          for pid in "${pids[@]}"; do
+            wait "$pid" || bad=1
+          done
+          exit "$bad"
