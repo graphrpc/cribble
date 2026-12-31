@@ -672,7 +672,7 @@ def add_numeric_and_check_tests(out, counts):
           6425050000000 * S8 - 50, 6425050000000 * S8, 6425050000000 * S8 + 50,
           dec20_8_max * S8, dec20_8_max * S8 + 1, (dec20_8_max + 1) * S8]),
     ]
-    # Note: in fit(), use m="d" when ROUND_DECIMAL should trigger!
+    # Pass m="d" into fit() so ROUND_DECIMAL applies to numeric columns here.
     n = 0
     for col, col_ends, col_step, col_scale, ops_vals in col_specs:
         row_vals = {
@@ -1361,8 +1361,6 @@ def find_pg_bin(name):
     if pgbin:
         p = os.path.join(pgbin, name)
         if os.path.exists(p): return p
-    hb = f"/opt/homebrew/opt/postgresql@17/bin/{name}"
-    if os.path.exists(hb): return hb
     p = shutil.which(name)
     if p: return p
     raise FileNotFoundError(f"cannot find {name}; set PGBIN, PATH or PGHOST")
@@ -1381,7 +1379,7 @@ def run_psql(script):
             except OSError: pass
 
     initdb, pg_ctl, psql = find_pg_bin("initdb"), find_pg_bin("pg_ctl"), find_pg_bin("psql")
-    pgdir = tempfile.mkdtemp(prefix="lvpg.", dir="/private/tmp")
+    pgdir = tempfile.mkdtemp(prefix="lvpg.")
     data = os.path.join(pgdir, "data")
     log = os.path.join(pgdir, "pg.log")
     sql_path = os.path.join(pgdir, "run.sql")

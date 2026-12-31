@@ -99,8 +99,8 @@ pub struct Gate<'g> {
   /// What seals its page tokens, and what else they belong to.
   #[view(get(by = copy, vis = pub(crate)))]
   seal: Option<(&'g dyn Seal, &'g [u8])>,
-  /// Whether it is for what a client sends. It is read where an order is checked, and nowhere else:
-  /// if that changes, look again at the tests that take the mark away.
+  /// Whether it is for what a client sends. It is read where an order is checked, and nowhere else;
+  /// tests that clear it with `with_untrusted(false)` rely on that.
   #[view(
     get(rename = is_untrusted, const, vis = pub(crate)),
     with(const, vis = pub(crate), attrs(cfg(test)))
