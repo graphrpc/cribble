@@ -64,7 +64,7 @@ fn items(input: TokenStream, of: fn(&DeriveInput) -> Items) -> TokenStream {
 /// | `skip` | another field | no part of the value; `Default` fills it |
 /// | `borrows = inner` | a type over one other | what is borrowed for the inside is borrowed for it |
 /// | `ops = equal` | an enum, a type over one other | what may be asked: `opaque` nothing, `equal`, `ordered`, or `textual` for a text |
-/// | `allocator = A` | a type with that parameter | a value is made in the memory of `A` |
+/// | `allocator = A` | a type with that parameter | a value is made in the memory of `A`; the type of the inner value does not depend on `A` otherwise |
 /// | `crate = path` | any | where cribble is, if a crate hands it on under another name |
 ///
 /// # An enum
@@ -160,7 +160,7 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 /// | `was = "Ticket"` | a name that it had before, and has no more; once for each |
 /// | `revision = 2` | raised when the meaning of a member changes and no name does: it ends the page tokens from before |
 /// | `fields` | the constants stand on a type of their own, `IssueFields` |
-/// | `allocator = A` | the parameter that names the memory of its values |
+/// | `allocator = A` | the parameter that names the memory of its values; the types of the members do not depend on `A` otherwise |
 /// | `crate = path` | where cribble is, if a crate hands it on under another name |
 ///
 /// `open` or `restricted`, as the last word of a relation, says for the policy what the word says on
@@ -195,7 +195,8 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 /// | `set(..)` | a set |
 ///
 /// So an `Option<Vec<uuid::Uuid>>` is written `nullable(list(as = codec::Uuid))`. A pointer takes no word.
-/// A map and a list of lists have no operators, and `skip` leaves them out.
+/// A map and a list of lists have no operators, and `skip` leaves them out. In a constant block of a
+/// field type, `Self` always names the outer type.
 ///
 /// [`Entity`]: https://docs.rs/cribble/latest/cribble/trait.Entity.html
 /// [`Field`]: https://docs.rs/cribble/latest/cribble/trait.Field.html

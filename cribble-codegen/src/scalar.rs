@@ -123,6 +123,7 @@ pub(crate) fn operators(ops: Ops, cribble: &Path, at: Span) -> TokenStream {
 }
 
 fn write_enum(model: &EnumModel, parts: &EnumParts, cribble: &Path) -> TokenStream {
+  let check = parts.head.allocator_check();
   let meta = enum_meta(model, parts, cribble);
   let scalar = enum_scalar(model, parts, cribble);
   let lift = enum_lift(model, parts, cribble);
@@ -130,6 +131,7 @@ fn write_enum(model: &EnumModel, parts: &EnumParts, cribble: &Path) -> TokenStre
   quote! {
     #[allow(deprecated)]
     const _: () = {
+      #check
       #meta
       #scalar
       #lift
@@ -234,7 +236,26 @@ fn catch_all(
         #cribble::Number::int(__number as i128)
       }
     };
-    return (lowered, None);
+    let storable = quote_spanned! {at=>
+      fn storable(__value: &Self) -> ::core::result::Result<(), #cribble::Unstorable> {
+        match __value {
+          Self::#variant(__held) => {
+            let __number = <#ty as #cribble::enums::UnknownNumber>::number(__held);
+            match __NAMES.lift(#cribble::ValueRef::Number(#cribble::Number::int(__number as i128))) {
+              ::core::result::Result::Ok(#cribble::enums::Meant::Value(__i)) => {
+                ::core::result::Result::Err(#cribble::Unstorable::known(
+                  #name,
+                  __NAMES.values()[__i].name(),
+                ))
+              }
+              _ => ::core::result::Result::Ok(()),
+            }
+          }
+          _ => ::core::result::Result::Ok(()),
+        }
+      }
+    };
+    return (lowered, Some(storable));
   }
   let lowered = quote_spanned! {at=>
     Self::#variant(__held) => match <#ty as #cribble::enums::Unknown>::held(__held) {
@@ -246,9 +267,19 @@ fn catch_all(
     fn storable(__value: &Self) -> ::core::result::Result<(), #cribble::Unstorable> {
       match __value {
         Self::#variant(__held) => match <#ty as #cribble::enums::Unknown>::held(__held) {
-          #cribble::enums::Held::Name(_) => ::core::result::Result::Ok(()),
+          #cribble::enums::Held::Name(__held) => {
+            match __NAMES.read(#cribble::ValueRef::Text(__held)) {
+              ::core::result::Result::Ok(#cribble::enums::Meant::Value(__i)) => {
+                ::core::result::Result::Err(#cribble::Unstorable::known(
+                  #name,
+                  __NAMES.values()[__i].name(),
+                ))
+              }
+              _ => ::core::result::Result::Ok(()),
+            }
+          }
           #cribble::enums::Held::Number(__number) => {
-            ::core::result::Result::Err(#cribble::Unstorable::new(#name, __number))
+            ::core::result::Result::Err(#cribble::Unstorable::no_name(#name, __number))
           }
         },
         _ => ::core::result::Result::Ok(()),
@@ -359,23 +390,29 @@ fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> 
     bounds.predicates.push(parse_quote!(#bound));
   }
   let (params, _, bounds) = generics.split_for_impl();
-  let skipped = parts.skipped.iter().map(|(field, at)| {
-    let made = quote_spanned!(pointing(*at)=> ::core::default::Default::default());
-    quote!(#field: #made,)
-  });
-  let skipped: Vec<_> = skipped.collect();
+  let of = quote_spanned!(at=> <#speaks as #near::Scalar>);
   let back = ["lift_in", "read_in"].map(|name| {
     let name = format_ident!("{name}");
     let made = quote_spanned!(at=> <#speaks as #near::LiftIn<#alloc>>::#name(__v, __alloc)?);
+    let body = if model.flags().is_empty() {
+      construct(field, &made, &parts.skipped)
+    } else {
+      let check = within_mask(&of, quote!(&__raw), model.mask(), cribble, at);
+      let built = construct(field, &quote!(__raw), &parts.skipped);
+      quote! {
+        let __raw = #made;
+        if !#check {
+          return ::core::result::Result::Err(#cribble::BadValue::Range);
+        }
+        #built
+      }
+    };
     quote! {
       fn #name(
         __v: #cribble::ValueRef<'_>,
         __alloc: &#alloc,
       ) -> ::core::result::Result<Self, #cribble::BadValue> {
-        ::core::result::Result::Ok(Self {
-          #field: #made,
-          #(#skipped)*
-        })
+        #body
       }
     }
   });
@@ -385,7 +422,11 @@ fn write_newtype(model: &NewtypeModel, parts: &NewtypeParts, cribble: &Path) -> 
   let inner = model
     .borrows_inner()
     .then(|| inner_values(head, cribble, &speaks));
+  let check = head
+    .allocator_check()
+    .map(|check| quote!(const _: () = { #check };));
   quote! {
+    #check
     #flags
     #scalar
 
@@ -411,15 +452,28 @@ fn newtype_scalar(
   let near = placed(cribble, at);
   let of = quote_spanned!(at=> <#speaks as #near::Scalar>);
   let lowered = quote_spanned!(at=> #of::lower(&__value.#field));
-  let storable = quote_spanned!(at=> #of::storable(&__value.#field));
-  let (ops, holds) = if model.flags().is_empty() {
+  let (ops, holds, storable) = if model.flags().is_empty() {
     let ops = model.ops().map(|ops| operators(ops, cribble, parts.asked));
-    (ops.unwrap_or_else(|| quote!(#of::Ops)), quote!(#of::HOLDS))
+    (
+      ops.unwrap_or_else(|| quote!(#of::Ops)),
+      quote!(#of::HOLDS),
+      quote_spanned!(at=> #of::storable(&__value.#field)),
+    )
   } else {
     let mask = model.mask();
+    let name = model.name().strip_prefix("r#").unwrap_or(model.name());
+    let check = within_mask(&of, quote!(&__value.#field), mask, cribble, at);
     (
       operators(Ops::Flags, cribble, parts.asked),
       quote!(#cribble::Holds::flags(#mask)),
+      quote_spanned! {at=>
+        #of::storable(&__value.#field)?;
+        if #check {
+          ::core::result::Result::Ok(())
+        } else {
+          ::core::result::Result::Err(#cribble::Unstorable::undeclared_bits(#name))
+        }
+      },
     )
   };
   let (fewer, names) = held(model, parts, cribble, speaks, quote!(#of::ENUM));
@@ -445,6 +499,27 @@ fn newtype_scalar(
       fn storable(__value: &Self) -> ::core::result::Result<(), #cribble::Unstorable> {
         #storable
       }
+    }
+  }
+}
+
+/// Whether the lowered integer has no bit outside `mask`. Zero is always within any mask.
+fn within_mask(
+  of: &TokenStream,
+  value: TokenStream,
+  mask: u64,
+  cribble: &Path,
+  at: Span,
+) -> TokenStream {
+  let near = placed(cribble, at);
+  let forbidden = !mask;
+  quote_spanned! {at=>
+    match ::core::convert::Into::<#near::ValueRef<'_>>::into(#of::lower(#value)) {
+      #near::ValueRef::Number(__n) => __n
+        .integer()
+        .and_then(|__bits| <u64 as ::core::convert::TryFrom<i128>>::try_from(__bits).ok())
+        .is_some_and(|__bits| __bits & #forbidden == 0),
+      _ => false,
     }
   }
 }
@@ -480,6 +555,55 @@ fn held(
   (Some(once), names)
 }
 
+/// Builds `Self` from the lifted value and any skipped fields.
+///
+/// Contiguous unnamed fields (`0..n`) use tuple syntax `Self(..)` so generated files stay free of
+/// `clippy::init_numbered_fields`. With skipped fields, the lifted value is bound first so `?`
+/// still returns before any `Default::default()` runs.
+fn construct(field: &Member, made: &TokenStream, skipped: &[(Member, Span)]) -> TokenStream {
+  let mut indexed = Vec::new();
+  if let Member::Unnamed(at) = field {
+    indexed.push((at.index, None));
+    for (member, span) in skipped {
+      if let Member::Unnamed(at) = member {
+        indexed.push((at.index, Some(*span)));
+      } else {
+        indexed.clear();
+        break;
+      }
+    }
+  }
+  indexed.sort_by_key(|(i, _)| *i);
+  let contiguous = !indexed.is_empty()
+    && indexed
+      .iter()
+      .enumerate()
+      .all(|(place, (index, _))| usize::try_from(*index) == Ok(place));
+  if contiguous {
+    if skipped.is_empty() {
+      return quote!(::core::result::Result::Ok(Self(#made)));
+    }
+    let args = indexed.into_iter().map(|(_, at)| match at {
+      None => quote!(__value),
+      Some(at) => quote_spanned!(pointing(at)=> ::core::default::Default::default()),
+    });
+    return quote! {
+      let __value = #made;
+      ::core::result::Result::Ok(Self(#(#args),*))
+    };
+  }
+  let skipped = skipped.iter().map(|(field, at)| {
+    let default = quote_spanned!(pointing(*at)=> ::core::default::Default::default());
+    quote!(#field: #default,)
+  });
+  quote! {
+    ::core::result::Result::Ok(Self {
+      #field: #made,
+      #(#skipped)*
+    })
+  }
+}
+
 /// A constant for each flag.
 fn write_flags(model: &NewtypeModel, parts: &NewtypeParts) -> Option<TokenStream> {
   let (vis, names) = &parts.flags;
@@ -493,9 +617,13 @@ fn write_flags(model: &NewtypeModel, parts: &NewtypeParts) -> Option<TokenStream
     let doc = format!("The flag `{}`, `{:#x}`.", flag.name(), flag.bits());
     let mut bits = Literal::u64_unsuffixed(flag.bits());
     bits.set_span(name.span());
+    let value = match field {
+      Member::Unnamed(at) if at.index == 0 => quote!(Self(#bits)),
+      _ => quote!(Self { #field: #bits }),
+    };
     quote! {
       #[doc = #doc]
-      #vis const #name: Self = Self { #field: #bits };
+      #vis const #name: Self = #value;
     }
   });
   // whoever declares a flag need not name it in code

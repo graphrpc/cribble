@@ -525,3 +525,196 @@ fn an_enum_is_compared_by_equality_or_has_an_order() {
     assert_eq!((state(ops), ops.as_str()), (Err(told), word));
   }
 }
+
+#[test]
+fn earlier_names_cannot_collide_after_case_folding() {
+  let clash = EnumModel::new(
+    "State",
+    "",
+    vec![
+      EnumValue::new("Pending").with_was(vec!["OPEN".into()]),
+      EnumValue::new("Open"),
+    ],
+  );
+  let err = clash.check().unwrap_err().unwrap_folded();
+  assert_eq!((err.first(), err.second()), ("open", "OPEN"));
+
+  // Two earlier names that differ only by ASCII case also collide.
+  let both = EnumModel::new(
+    "State",
+    "",
+    vec![
+      EnumValue::new("Todo").with_was(vec!["old".into()]),
+      EnumValue::new("Done").with_was(vec!["OLD".into()]),
+    ],
+  );
+  let err = both.check().unwrap_err().unwrap_folded();
+  assert_eq!((err.first(), err.second()), ("old", "OLD"));
+
+  // Open enum stored by number still folds names, so earlier names collide too.
+  let numbered = EnumModel::new(
+    "State",
+    "",
+    vec![
+      EnumValue::new("Pending")
+        .with_number(1)
+        .with_was(vec!["OPEN".into()]),
+      EnumValue::new("Open").with_number(2),
+    ],
+  )
+  .with_store(Store::Number)
+  .with_unknown(CatchAll::new("Other", "u32"));
+  assert!(numbered.check().unwrap_err().is_folded());
+
+  // Open enum stored by name is case-sensitive, so different cases are distinct.
+  let open_name = clash
+    .with_store(Store::Name)
+    .with_unknown(CatchAll::new("Other", "String"));
+  assert_eq!(open_name.check(), Ok(()));
+}
+
+#[test]
+fn raw_prefix_leaves_default_names_and_stays_in_rust_identifiers() {
+  let value = EnumValue::new("r#type");
+  assert_eq!((value.name(), value.variant()), ("type", "r#type"));
+
+  let enum_model = EnumModel::new("match", "rows", vec![value]).with_rust("r#match");
+  assert_eq!(
+    (enum_model.name(), enum_model.rust(), enum_model.path()),
+    ("match", Some("r#match"), String::from("rows::r#match"))
+  );
+  assert_eq!(enum_model.check(), Ok(()));
+
+  let member = Member::new("type", "String").with_access(Access::Field(String::from("r#type")));
+  assert_eq!(
+    (member.name(), member.access(), member.constant()),
+    (
+      "type",
+      &Access::Field(String::from("r#type")),
+      String::from("TYPE"),
+    )
+  );
+
+  let entity = Model::entity("type", "rows", &["id"], Guarding::Unguarded)
+    .with_rust("r#type")
+    .with_members(vec![Member::new("id", "i64"), member]);
+  assert_eq!(
+    (entity.definition().name(), entity.rust(), entity.path()),
+    ("type", Some("r#type"), String::from("rows::r#type"))
+  );
+  assert_eq!(entity.check(), Ok(()));
+
+  let composite = Model::composite("fn", "rows", Ops::Equal)
+    .with_rust("r#fn")
+    .with_members(vec![
+      Member::new("in", "i64").with_access(Access::Field(String::from("r#in"))),
+    ]);
+  assert_eq!(
+    (
+      composite.definition().name(),
+      composite.rust(),
+      composite.path()
+    ),
+    ("fn", Some("r#fn"), String::from("rows::r#fn"))
+  );
+  assert_eq!(composite.check(), Ok(()));
+
+  // Explicit names starting with `r#` are refused by `check`.
+  let bad_entity = Model::entity("r#type", "rows", &["id"], Guarding::Unguarded)
+    .with_members(vec![Member::new("id", "i64")]);
+  assert_eq!(
+    bad_entity.check().unwrap_err().to_string(),
+    "\"r#type\" is no name: a name does not begin with `r#`"
+  );
+
+  let bad_composite =
+    Model::composite("r#fn", "rows", Ops::Equal).with_members(vec![Member::new("x", "i64")]);
+  assert!(bad_composite.check().unwrap_err().is_name());
+
+  let bad_entity_was = Model::entity("Issue", "rows", &["id"], Guarding::Unguarded)
+    .with_was(vec!["r#old".into()])
+    .with_members(vec![Member::new("id", "i64")]);
+  assert!(bad_entity_was.check().unwrap_err().is_name());
+
+  let bad_member = Model::entity("Issue", "rows", &["id"], Guarding::Unguarded).with_members(vec![
+    Member::new("id", "i64"),
+    Member::new("r#title", "String"),
+  ]);
+  assert_eq!(
+    bad_member.check().unwrap_err().to_string(),
+    "`Issue`: \"r#title\" is no name: a name does not begin with `r#`"
+  );
+
+  let bad_member_was =
+    Model::entity("Issue", "rows", &["id"], Guarding::Unguarded).with_members(vec![
+      Member::new("id", "i64"),
+      Member::new("title", "String").with_was(vec!["r#old".into()]),
+    ]);
+  assert!(bad_member_was.check().unwrap_err().is_name());
+
+  let bad_rel = Model::entity("Issue", "rows", &["id"], Guarding::Unguarded)
+    .with_members(vec![
+      Member::new("id", "i64"),
+      Member::new("owner_id", "i64"),
+    ])
+    .with_relations(vec![Relation::new(
+      "r#owner",
+      "User",
+      "rows::User",
+      Tie::Reference(ReferenceTie::new(vec!["owner_id".into()])),
+    )]);
+  assert!(bad_rel.check().unwrap_err().is_name());
+
+  let bad_enum = EnumModel::new("r#State", "rows", vec![EnumValue::new("Open")]);
+  assert!(bad_enum.check().unwrap_err().is_name());
+
+  let bad_enum_was =
+    EnumModel::new("State", "rows", vec![EnumValue::new("Open")]).with_was(vec!["r#old".into()]);
+  assert!(bad_enum_was.check().unwrap_err().is_name());
+
+  let bad_variant = EnumModel::new(
+    "State",
+    "rows",
+    vec![EnumValue::new("Open").with_name("r#open")],
+  );
+  assert!(bad_variant.check().unwrap_err().is_name());
+
+  let bad_variant_was = EnumModel::new(
+    "State",
+    "rows",
+    vec![EnumValue::new("Open").with_was(vec!["r#old".into()])],
+  );
+  assert!(bad_variant_was.check().unwrap_err().is_name());
+}
+
+#[test]
+fn duplicate_unique_requires_same_members_in_same_order() {
+  let base = Model::entity("User", "crate", &["id"], Guarding::Unguarded).with_members(vec![
+    Member::new("id", "i64"),
+    Member::new("a", "String"),
+    Member::new("b", "String"),
+  ]);
+
+  let same_single = base
+    .clone()
+    .with_unique(vec![vec!["a".into()], vec!["a".into()]]);
+  let err = same_single.check().unwrap_err().unwrap_same_unique();
+  assert_eq!(
+    (err.definition(), err.members()),
+    ("User", &["a".to_owned()][..])
+  );
+
+  let same_pair = base.clone().with_unique(vec![
+    vec!["a".into(), "b".into()],
+    vec!["a".into(), "b".into()],
+  ]);
+  let err = same_pair.check().unwrap_err().unwrap_same_unique();
+  assert_eq!(err.members(), &["a".to_owned(), "b".to_owned()][..]);
+
+  // Different order is distinct and allowed.
+  let swapped = base.with_unique(vec![
+    vec!["a".into(), "b".into()],
+    vec!["b".into(), "a".into()],
+  ]);
+  assert_eq!(swapped.check(), Ok(()));
+}

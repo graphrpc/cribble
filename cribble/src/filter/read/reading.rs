@@ -1,5 +1,7 @@
 //! What was read so far: a filter that grows in one place, and how much was sent of it.
 use super::*;
+use crate::meta::try_leaves;
+use core::ops::ControlFlow;
 
 /// A filter that is being read.
 ///
@@ -92,6 +94,18 @@ impl<A: Allocator + Clone> Reading<A> {
     self.limits.hold(Limit::Nodes, self.nodes)
   }
 
+  /// Counts a filter that is absent: no condition, and still held against the node limit.
+  pub(super) fn absent(&mut self) -> Option<()> {
+    self.go(|r| r.node());
+    (!self.is_over()).then_some(())
+  }
+
+  /// Counts an absent filter inside an `or`, leaving it out of the disjunction.
+  pub(super) fn skip(&mut self, or: &mut Either<A>) -> Option<()> {
+    or.empty = false;
+    self.absent()
+  }
+
   /// Whether one more collection or relation may be open.
   fn scope(&self) -> Result<(), Rejection> {
     self.limits.hold(Limit::Scopes, self.scopes + 1)
@@ -105,8 +119,9 @@ impl<A: Allocator + Clone> Reading<A> {
   /// The way to a member that lies beyond another. `None`: a limit was passed.
   pub(super) fn way(&mut self, at: Steps, to: Steps) -> Option<Steps> {
     let way = at.join(to);
-    if way.is_none() {
-      self.go(|r| Err(r.limits.over(Limit::Steps)))
+    match way {
+      Some(way) => self.go(|r| r.limits.hold(Limit::Steps, way.len())),
+      None => self.go(|r| Err(r.limits.over(Limit::Steps))),
     }
     way.filter(|_| !self.is_over())
   }
@@ -358,20 +373,21 @@ impl<A: Allocator + Clone> Reading<A> {
   pub(super) fn value<S: Compared>(&mut self, v: &S::Operand) -> Result<(), Rejection> {
     match (S::as_cell(v), S::FACTS.inside()) {
       (Cell::Value(v), _) => self.weigh(v),
-      (Cell::Row(whole), Some(of)) => {
-        let mut said = Ok(());
-        leaves(of(), Steps::NONE, &mut |at, _| {
-          let v = Cell::Row(whole).at(at);
-          if said.is_ok() {
-            said = match v {
-              Cell::Value(v) => self.weigh(v),
-              _ => self.weighed(0),
-            }
-          }
-          said.is_ok() && matches!(v, Cell::Row(_))
-        });
-        said
-      }
+      (Cell::Row(whole), Some(of)) => match try_leaves(of(), Steps::NONE, &mut |at, _| {
+        let v = Cell::Row(whole).at(at);
+        let res = match v {
+          Cell::Value(v) => self.weigh(v),
+          _ => self.weighed(0),
+        };
+        match res {
+          Ok(()) => ControlFlow::Continue(matches!(v, Cell::Row(_))),
+          Err(why) => ControlFlow::Break(why),
+        }
+      }) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(None) => Err(self.limits.over(Limit::Steps)),
+        ControlFlow::Break(Some(why)) => Err(why),
+      },
       _ => self.weighed(0),
     }
   }

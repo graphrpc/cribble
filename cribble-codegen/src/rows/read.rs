@@ -2,7 +2,7 @@
 use super::{Layer, MemberParts, RelationParts, RowParts, TieParts, places, write};
 use crate::{
   attribute::{EARLIER, Errors, Place, Said, earlier, entries, number, one_of, text, value},
-  head::{pointing, renamed},
+  head::{pointing, renamed, replace_in_type},
   shared::Shared,
 };
 use cribble_model::{
@@ -138,12 +138,13 @@ const LAYERS: &[&str] = &["as", "bytes", "list", "nullable", "set"];
 /// Members that one word names, `key(project_id, no)`.
 struct Named {
   word: &'static str,
+  at: Span,
   members: Vec<Ident>,
 }
 
 impl Named {
-  fn new(word: &'static str, members: Vec<Ident>) -> Self {
-    Self { word, members }
+  fn new(word: &'static str, at: Span, members: Vec<Ident>) -> Self {
+    Self { word, at, members }
   }
 }
 
@@ -175,7 +176,7 @@ struct OnMember {
   client_nulls: bool,
   derived: Option<Named>,
   key: Option<Span>,
-  unique: bool,
+  unique: Option<Span>,
   relations: Vec<OnRelation>,
 }
 
@@ -248,6 +249,8 @@ fn derive(input: &DeriveInput, entity: bool) -> Result<TokenStream> {
 fn by_its_name(input: &DeriveInput) -> Result<DeriveInput> {
   let mut input = input.clone();
   let name = input.ident.clone();
+  let (_, args, _) = input.generics.split_for_impl();
+  let own: Type = syn::parse_quote!(#name #args);
   let words = |attributes: &mut Vec<Attribute>| {
     for attribute in attributes {
       if let Meta::List(list) = &mut attribute.meta {
@@ -259,7 +262,7 @@ fn by_its_name(input: &DeriveInput) -> Result<DeriveInput> {
   if let Data::Struct(data) = &mut input.data {
     for field in &mut data.fields {
       words(&mut field.attrs);
-      field.ty = parse2(renamed(field.ty.to_token_stream(), "Self", &name))?;
+      replace_in_type(&mut field.ty, "Self", &own);
     }
   }
   Ok(input)
@@ -385,7 +388,7 @@ impl OnMember {
       client_nulls: false,
       derived: None,
       key: None,
-      unique: false,
+      unique: None,
       relations: vec![],
     };
     let said = place.read(&field.attrs, |word, meta| {
@@ -432,7 +435,7 @@ impl OnMember {
     };
     on.client_nulls = said.at("client_nulls").is_some();
     on.key = said.at("key");
-    on.unique = said.at("unique").is_some();
+    on.unique = said.at("unique");
     Ok(Some(on))
   }
 
@@ -474,7 +477,11 @@ fn named(meta: &ParseNestedMeta<'_>, word: &'static str, written: &str) -> Resul
     members.push(member(entry, written)?);
     Ok(())
   })?;
-  Ok(Named::new(word, members))
+  let at = meta
+    .path
+    .get_ident()
+    .map_or_else(Span::call_site, Ident::span);
+  Ok(Named::new(word, at, members))
 }
 
 fn member(entry: &ParseNestedMeta<'_>, written: &str) -> Result<Ident> {
@@ -485,7 +492,7 @@ fn member(entry: &ParseNestedMeta<'_>, written: &str) -> Result<Ident> {
 /// `as = Codec`, `bytes`, `list(..)`, `set(..)`, `nullable(..)`.
 fn layer(word: &str, meta: &ParseNestedMeta<'_>) -> Result<Layer> {
   match word {
-    "as" => return value(meta, "as = path::to::Codec").map(Layer::As),
+    "as" => return Ok(Layer::As(Box::new(value(meta, "as = path::to::Codec")?))),
     "bytes" => return Ok(Layer::Bytes),
     _ => {}
   }
@@ -577,7 +584,7 @@ fn reference(meta: &ParseNestedMeta<'_>, held: Option<&Ident>) -> Result<OnRelat
     Some(_) => ("ref(project = Project)", &[]),
     None => ("ref(parent = Issue, by(project_id, parent_no))", &["by"]),
   };
-  let mut by = held.map(|field| Named::new("ref", vec![field.clone()]));
+  let mut by = held.map(|field| Named::new("ref", field.span(), vec![field.clone()]));
   let (name, target, policy) = relation(meta, written, words, |_, entry| {
     by = Some(named(entry, "ref", "by(project_id, parent_no)")?);
     Ok(())
@@ -739,7 +746,7 @@ impl Rows<'_> {
       MemberParts {
         constant: constant_of(field),
         read: quote!(&self.#field),
-        by_method: false,
+        typed: false,
         ty: m.ty.clone(),
         words: m.words.as_ref().map(|w| w.0.clone()),
       }
@@ -810,7 +817,7 @@ impl Rows<'_> {
       };
       Model::composite(name, "", on.shared.ops.unwrap_or(Ops::Opaque)).with_guarding(guarding)
     };
-    let alone = self.members.iter().filter(|m| m.unique);
+    let alone = self.members.iter().filter(|m| m.unique.is_some());
     let unique = on.unique.iter().map(|of| self.neutral(&of.members));
     let unique = alone.map(|m| Ok(vec![m.neutral()])).chain(unique);
     model = model
@@ -881,7 +888,7 @@ impl Rows<'_> {
       }
     };
     let to = match &on.target {
-      Type::Path(of) => of.path.segments.last().map(|s| s.ident.to_string()),
+      Type::Path(of) => of.path.segments.last().map(|s| s.ident.unraw().to_string()),
       _ => None,
     };
     let target = on.target.to_token_stream().to_string();
@@ -950,6 +957,20 @@ impl Rows<'_> {
           w.members.iter().filter(same).nth(1)
         });
         (of.map(Ident::span), None)
+      }
+      ModelError::SameUnique(e) => {
+        let type_unique = self.on.unique.iter().rev().find(|u| {
+          self
+            .neutral(&u.members)
+            .is_ok_and(|names| names == e.members())
+        });
+        let at = type_unique.map(|u| u.at).or_else(|| {
+          let [only] = e.members() else {
+            return None;
+          };
+          member(&|m| m.unique.is_some() && m.neutral() == *only).and_then(|m| m.unique)
+        });
+        (at, None)
       }
       ModelError::NullKey(e) => (named(e.member()), None),
       ModelError::Nested(e) => {

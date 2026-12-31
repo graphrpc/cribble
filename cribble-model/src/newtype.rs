@@ -3,7 +3,7 @@ use crate::{
   AllocatorParam, ModelError, Ops, Words,
   error::{BitsError, FlagsError, LayerError, NameError, OperatorsError, TwiceError},
   is_name,
-  model::{path, repeated},
+  model::{bad_name, path, repeated},
 };
 use std::{string::String, vec::Vec};
 use vitrina::View;
@@ -77,10 +77,13 @@ impl NewtypeModel {
       return Err(ModelError::Layer(LayerError::new(definition())));
     }
     let names = || self.flags.iter().map(|f| &f.name);
-    if let Some(name) = core::iter::once(&self.name)
-      .chain(names())
-      .find(|n| !is_name(n))
-    {
+    if !is_name(&self.name) {
+      return Err(ModelError::Name(NameError::new(
+        definition(),
+        self.name.clone(),
+      )));
+    }
+    if let Some(name) = names().find(|n| bad_name(n)) {
       return Err(ModelError::Name(NameError::new(definition(), name.clone())));
     }
     if let Some(name) = repeated(names()) {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-  Answer, FieldRef, Gate, Lift, ListKind, Policy, Profile, Settings, Use, Verdict,
-  fixture::entities::*, path::Hop,
+  Answer, FieldRef, Gate, Lift, ListKind, NoNameUnstorable, Policy, Profile, Settings, Unstorable,
+  Use, Verdict, fixture::entities::*, path::Hop,
 };
 use core::cell::RefCell;
 use std::{collections::BTreeSet, format, string::String, vec, vec::Vec};
@@ -209,7 +209,10 @@ fn a_value_without_a_form_and_a_whole_without_an_end_name_no_rows() {
   assert_eq!((of.len(), of.members().len()), (2, 3));
   let field = FieldPath::new(Meta::of::<Note>(), Note::STATE.at());
   let unknown = Request::targets(Note::ALIKE, &[note(State::Todo), note(State::Other(7))]);
-  let no_form = UnstorableRejection::new(field, "state", None);
+  let no_form = UnstorableRejection::new(
+    field,
+    Unstorable::NoName(NoNameUnstorable::new("state", None)),
+  );
   assert_eq!(unknown.asked.err(), Some(Rejection::Unstorable(no_form)));
   let deep = Request::targets(Note::AS_DEEP, &[note(State::Todo)]);
   assert_eq!(deep.asked.err(), Some(Rejection::over(Limit::Steps)));
@@ -380,7 +383,10 @@ fn a_key_with_a_null_in_it_is_left_out_whatever_its_other_parts_are() {
   let no = NullRejection::new(field(Word::OF.at()), Some(Ask::In));
   assert_eq!(why(Request::by_rows([&null])), Some(Rejection::Null(no)));
   // where no null stands before it, a value without a stored form refuses all three
-  let no = UnstorableRejection::new(field(Word::SIZE.at()), "state", None);
+  let no = UnstorableRejection::new(
+    field(Word::SIZE.at()),
+    Unstorable::NoName(NoNameUnstorable::new("state", None)),
+  );
   for r in [
     Request::<Word>::by_ids(&[key(&unknown)]),
     Request::targets(Word::SAME, [&unknown]),

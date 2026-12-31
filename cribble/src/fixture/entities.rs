@@ -147,7 +147,7 @@ impl Scalar for State {
 
   fn storable(v: &Self) -> Result<(), Unstorable> {
     match v {
-      Self::Other(n) => Err(Unstorable::new("state", *n)),
+      Self::Other(n) => Err(Unstorable::no_name("state", *n)),
       _ => Ok(()),
     }
   }

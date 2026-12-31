@@ -37,6 +37,13 @@ fn a_text_and_bytes_stand_for_themselves() {
   stands::<Blob, _>(&Bytes::copy_from_slice(&bytes), want);
   stands::<Blob, _>(&&own, want);
   stands::<Blob, _>(&own.into_boxed_slice(), want);
+  stands::<Blob<Rc<[u8]>>, _>(&Rc::<[u8]>::from(&bytes[..]), want);
+  stands::<Blob, _>(&Rc::<[u8]>::from(&bytes[..]), want);
+  #[cfg(target_has_atomic = "ptr")]
+  {
+    stands::<Blob<std::sync::Arc<[u8]>>, _>(&std::sync::Arc::<[u8]>::from(&bytes[..]), want);
+    stands::<Blob, _>(&std::sync::Arc::<[u8]>::from(&bytes[..]), want);
+  }
   // of one length, by an array of that length
   stands::<Blob<[u8; 7]>, _>(&bytes, want)
 }

@@ -149,7 +149,7 @@ macro_rules! list {
   ($open:expr, $d:ident, $of:expr) => {{
     let (of, hint) = ($of, $d.below(1 << 30) as usize);
     let mut list = $open;
-    if hint % 3 == 0 {
+    if hint.is_multiple_of(3) {
       list.reserve(hint)
     }
     of.iter().for_each(|v| list.push(v))

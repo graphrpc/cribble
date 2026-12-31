@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
   Answer, BadValue, FieldPath, FieldRef, Filter, KindName, Path, Policy, Profile, Reason, Request,
-  Settings, Use, Verdict, filter::some::through, fixture::entities::*, path::*, plan::world::*,
-  policy::TestUse, value::BadKind,
+  Settings, Unstorable, Use, Verdict, filter::some::through, fixture::entities::*, path::*,
+  plan::world::*, policy::TestUse, value::BadKind,
 };
 use std::{format, string::String, vec::Vec};
 
@@ -324,12 +324,22 @@ fn a_condition_that_its_type_does_not_have_is_refused() {
   // values that no operator can mean
   let state = Rejection::Unstorable(UnstorableRejection::new(
     at(Issue::STATE.at()),
-    "state",
-    Some(7),
+    Unstorable::no_name("state", 7),
   ));
   assert_eq!(why(Issue::STATE.eq(State::Other(7))), state);
   let bits = Rejection::UndeclaredBits(UndeclaredBitsRejection::new(at(Issue::RIGHTS.at())));
   assert_eq!(why(Issue::RIGHTS.has_all(Rights(0b1001))), bits);
+  assert_eq!(why(Issue::RIGHTS.eq(Rights(0b1001))), bits);
+  assert_eq!(why(Issue::RIGHTS.ne(Rights(0b1001))), bits);
+  assert_eq!(why(Issue::RIGHTS.is_in([Rights(1), Rights(0b1000)])), bits);
+  assert_eq!(why(Issue::RIGHTS.not_in([Rights(0b1000)])), bits);
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  assert!(
+    check(&gate, Issue::RIGHTS.eq(Rights(0)))
+      .and_then(|_| check(&gate, Issue::RIGHTS.has_all(Rights(0))))
+      .is_ok()
+  );
   let range = Rejection::ReversedRange(ReversedRangeRejection::new(at(Issue::NO.at())));
   #[expect(
     clippy::reversed_empty_ranges,

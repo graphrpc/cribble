@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Steps, fixture::entities::*};
+use crate::{NoNameUnstorable, Steps, fixture::entities::*};
 use std::{collections::BTreeSet, format, string::String, vec::Vec};
 
 #[test]
@@ -57,18 +57,30 @@ fn a_refusal_names_the_member_and_the_way_out() {
     (
       Rejection::Unstorable(UnstorableRejection {
         field,
-        of: "state",
-        number: Some(7),
+        why: Unstorable::no_name("state", 7),
       }),
       "`Issue.title`: `state` is stored by name, and its unknown value 7 has none",
     ),
     (
       Rejection::Unstorable(UnstorableRejection {
         field,
-        of: "state",
-        number: None,
+        why: Unstorable::NoName(NoNameUnstorable::new("state", None)),
       }),
       "`Issue.title`: `state` is stored by name, and its unknown value has none",
+    ),
+    (
+      Rejection::Unstorable(UnstorableRejection {
+        field,
+        why: Unstorable::known("state", "done"),
+      }),
+      "`Issue.title`: `state` already knows `done` as a variant of its own",
+    ),
+    (
+      Rejection::Unstorable(UnstorableRejection {
+        field,
+        why: Unstorable::undeclared_bits("Rights"),
+      }),
+      "`Issue.title`: `Rights` has a bit that its type does not declare",
     ),
     (
       Rejection::Unfolded(UnfoldedRejection {

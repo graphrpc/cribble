@@ -1,6 +1,6 @@
 //! Conditions: what a caller says of an entity's rows, or of the elements of a collection.
 use crate::{
-  Ask, Cell, Limit, OutOfMemory, Row, Scalar, Use, ValueRef,
+  Ask, Cell, Limit, NoNameUnstorable, OutOfMemory, Row, Scalar, Unstorable, Use, ValueRef,
   guard::ReachedFrom,
   link::{Link, ToMany, ToOne},
   memory::{Room, copied},
@@ -112,7 +112,6 @@ impl Said {
 }
 
 /// What a test compares with.
-#[vitrina::variants(suffix = Given, view(view = none, get(by = copy, const)))]
 pub(crate) enum Given<A: Allocator = Global> {
   Value(Operand<A>),
   /// In a whole composite: this member is null.
@@ -120,12 +119,7 @@ pub(crate) enum Given<A: Allocator = Global> {
   /// In a whole composite: this member is a composite too, and what its members hold is next.
   Inside,
   /// A value without a stored form.
-  Unstorable {
-    /// The enum's name.
-    of: &'static str,
-    /// The number that the enum does not know.
-    number: Option<u32>,
-  },
+  Unstorable(Unstorable),
 }
 
 impl<A: Allocator> Given<A> {
@@ -134,10 +128,7 @@ impl<A: Allocator> Given<A> {
       Self::Value(v) => Given::Value(v.copy_in(alloc)?),
       Self::Null => Given::Null,
       Self::Inside => Given::Inside,
-      Self::Unstorable(v) => Given::Unstorable(UnstorableGiven {
-        of: v.of,
-        number: v.number,
-      }),
+      Self::Unstorable(v) => Given::Unstorable(*v),
     })
   }
 }
@@ -277,9 +268,8 @@ impl<A: Allocator + Clone> Made<A> {
   }
 
   fn give<S: Compared>(&mut self, v: &S::Operand, folded: bool) -> Result<(), Over> {
-    if let Some(e) = S::without_form(v) {
-      let (of, number) = (e.of(), Some(e.number()));
-      return self.put(0, || Ok(Given::Unstorable(UnstorableGiven { of, number })));
+    if let Some(why) = S::without_form(v) {
+      return self.put(0, || Ok(Given::Unstorable(why)));
     }
     match (S::as_cell(v), S::FACTS.inside()) {
       (Cell::Value(v), _) => self.keep(v, folded),
@@ -296,7 +286,9 @@ impl<A: Allocator + Clone> Made<A> {
         Cell::Value(v) => match m.lacks_form(v) {
           None => self.keep(v, false),
           Some(of) => self.put(0, || {
-            Ok(Given::Unstorable(UnstorableGiven { of, number: None }))
+            Ok(Given::Unstorable(Unstorable::NoName(
+              NoNameUnstorable::new(of, None),
+            )))
           }),
         },
         Cell::Row(_) => self.put(0, || Ok(Given::Inside)),
@@ -749,9 +741,13 @@ impl<A: Allocator> fmt::Debug for Given<A> {
       Self::Value(v) => v.fmt(f),
       Self::Null => f.write_str("Null"),
       Self::Inside => f.write_str("Inside"),
-      Self::Unstorable(UnstorableGiven { of, number }) => {
-        let known = if number.is_some() { "(..)" } else { "" };
-        write!(f, "Unstorable({of}{known})")
+      Self::Unstorable(Unstorable::NoName(v)) => {
+        let known = if v.number().is_some() { "(..)" } else { "" };
+        write!(f, "Unstorable({}{known})", v.of())
+      }
+      Self::Unstorable(Unstorable::Known(v)) => write!(f, "Unstorable({}::..)", v.of()),
+      Self::Unstorable(Unstorable::UndeclaredBits(v)) => {
+        write!(f, "Unstorable({}(bits))", v.of())
       }
     }
   }

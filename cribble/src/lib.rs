@@ -51,7 +51,10 @@ pub use row::{Cell, Row};
 pub use scalar::{Borrows, Lift, LiftIn, Scalar};
 pub use settings::{NullOrder, Settings};
 pub use shape::{Compared, Item, List, ListKind, ListOf, Nullable, Set, SetOf, Shape};
-pub use value::{BadKind, BadValue, Nanos, Unstorable, ValueRef};
+pub use value::{
+  BadKind, BadValue, KnownUnstorable, Nanos, NoNameUnstorable, UndeclaredBitsUnstorable,
+  Unstorable, ValueRef,
+};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod backend;

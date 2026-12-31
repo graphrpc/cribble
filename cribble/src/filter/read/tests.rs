@@ -1988,3 +1988,575 @@ fn an_input_may_have_fewer_operators() {
   let by = Only(Issue::NO, ById(3.into()).into());
   alike(&read(&by), &Issue::NO.eq(3))
 }
+
+/// An absent filter inside a group or quantifier is no condition, while still counting against the
+/// node limit. An empty `Value` keeps its meaning, and `Null` stays refused.
+#[test]
+fn absent_filters_are_skipped_and_still_counted() {
+  #[derive(Default)]
+  struct OptionalFilter {
+    and: Presence<Vec<Presence<IssueFilter>>>,
+    or: Presence<Vec<Presence<IssueFilter>>>,
+    not: Presence<Presence<IssueFilter>>,
+    boxed_or: Presence<Vec<Box<Presence<IssueFilter>>>>,
+    boxed_not: Presence<Box<Presence<IssueFilter>>>,
+    project: Presence<To<Presence<ProjectFilter>>>,
+    boxed_project: Presence<To<Box<Presence<ProjectFilter>>>>,
+    parts: Presence<Each<Presence<IssueFilter>>>,
+    boxed_parts: Presence<Each<Box<Presence<IssueFilter>>>>,
+  }
+
+  impl FilterInput for OptionalFilter {
+    type Of = Issue;
+
+    fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Issue, A>) {
+      r.and(&self.and);
+      r.or(&self.or);
+      r.not(&self.not);
+      r.or(&self.boxed_or);
+      r.not(&self.boxed_not);
+      r.member(Issue::PROJECT, &self.project);
+      r.member(Issue::PROJECT, &self.boxed_project);
+      r.member(Issue::PARTS, &self.parts);
+      r.member(Issue::PARTS, &self.boxed_parts)
+    }
+  }
+
+  let (every, never) = (Filter::<Issue>::always, Filter::<Issue>::never);
+  let empty = IssueFilter::default;
+  let empty_project = || ProjectFilter {
+    name: Presence::Absent,
+  };
+
+  // `or` drops absent entries; an `or` whose entries are all absent matches no row.
+  let or_of = |items| OptionalFilter {
+    or: Presence::Value(items),
+    ..OptionalFilter::default()
+  };
+  alike(
+    &read(&or_of(vec![Presence::Value(no(7)), Presence::Absent])),
+    &Issue::NO.eq(7),
+  );
+  alike(&read(&or_of(vec![Presence::Absent])), &never());
+  alike(
+    &read(&or_of(vec![Presence::Absent, Presence::Absent])),
+    &never(),
+  );
+  alike(
+    &read(&or_of(vec![
+      Presence::Value(no(7)),
+      Presence::Value(empty()),
+    ])),
+    &Issue::NO.eq(7).or(every()),
+  );
+  alike(
+    &read(&OptionalFilter {
+      boxed_or: Presence::Value(vec![
+        Box::new(Presence::Value(no(7))),
+        Box::new(Presence::Absent),
+      ]),
+      ..OptionalFilter::default()
+    }),
+    &Issue::NO.eq(7),
+  );
+  alike(
+    &read(&OptionalFilter {
+      boxed_or: Presence::Value(vec![Box::new(Presence::Absent)]),
+      ..OptionalFilter::default()
+    }),
+    &never(),
+  );
+
+  // `and` drops absent entries.
+  let and_of = |items| OptionalFilter {
+    and: Presence::Value(items),
+    ..OptionalFilter::default()
+  };
+  alike(&read(&and_of(vec![Presence::Absent])), &every());
+  alike(
+    &read(&and_of(vec![
+      Presence::Value(no(1)),
+      Presence::Absent,
+      Presence::Value(no(2)),
+    ])),
+    &Issue::NO.eq(1).and(Issue::NO.eq(2)),
+  );
+
+  // `not` of an absent filter is no condition; `not` of an empty `Value` stays no row.
+  alike(
+    &read(&OptionalFilter {
+      not: Presence::Value(Presence::Absent),
+      ..OptionalFilter::default()
+    }),
+    &every(),
+  );
+  alike(
+    &read(&OptionalFilter {
+      boxed_not: Presence::Value(Box::new(Presence::Absent)),
+      ..OptionalFilter::default()
+    }),
+    &every(),
+  );
+  alike(
+    &read(&OptionalFilter {
+      not: Presence::Value(Presence::Value(empty())),
+      ..OptionalFilter::default()
+    }),
+    &every().not(),
+  );
+
+  // Relations to one and to many leave absent filters out, keeping empty `Value` intact.
+  fn present<T>(v: T) -> Presence<T> {
+    Presence::Value(v)
+  }
+  alike(
+    &read(&OptionalFilter {
+      project: To::default()
+        .with_is(present(Presence::<ProjectFilter>::Absent))
+        .into(),
+      ..OptionalFilter::default()
+    }),
+    &every(),
+  );
+  alike(
+    &read(&OptionalFilter {
+      boxed_project: To::default().with_is(Box::new(Presence::Absent)).into(),
+      ..OptionalFilter::default()
+    }),
+    &every(),
+  );
+  alike(
+    &read(&OptionalFilter {
+      project: To::default()
+        .with_is(present(Presence::Value(empty_project())))
+        .into(),
+      ..OptionalFilter::default()
+    }),
+    &Issue::PROJECT.is(Filter::always()),
+  );
+  alike(
+    &read(&OptionalFilter {
+      parts: Each::default()
+        .with_any(present(Presence::<IssueFilter>::Absent))
+        .with_all(present(Presence::<IssueFilter>::Absent))
+        .with_none(present(Presence::<IssueFilter>::Absent))
+        .into(),
+      ..OptionalFilter::default()
+    }),
+    &every(),
+  );
+  alike(
+    &read(&OptionalFilter {
+      boxed_parts: Each::default().with_any(Box::new(Presence::Absent)).into(),
+      ..OptionalFilter::default()
+    }),
+    &every(),
+  );
+  alike(
+    &read(&OptionalFilter {
+      parts: Each::default()
+        .with_any(present(Presence::Value(empty())))
+        .into(),
+      ..OptionalFilter::default()
+    }),
+    &Issue::PARTS.any(every()),
+  );
+  alike(
+    &read(&OptionalFilter {
+      parts: Each::default()
+        .with_all(present(Presence::Value(empty())))
+        .into(),
+      ..OptionalFilter::default()
+    }),
+    &Issue::PARTS.all(every()),
+  );
+  alike(
+    &read(&OptionalFilter {
+      parts: Each::default()
+        .with_none(present(Presence::Value(empty())))
+        .into(),
+      ..OptionalFilter::default()
+    }),
+    &Issue::PARTS.none(every()),
+  );
+
+  // Collections of composites leave absent composite filters out too.
+  let shifts = Rare::SHIFTS;
+  let absent_shifts = EachOrNull::<Presence<ShiftFilter>>::default()
+    .with_any(present(Presence::<ShiftFilter>::Absent))
+    .with_all(present(Presence::<ShiftFilter>::Absent))
+    .with_none(present(Presence::<ShiftFilter>::Absent));
+  alike(
+    &read(&Only(shifts, absent_shifts.into())),
+    &Filter::always(),
+  );
+  let boxed_absent_shifts =
+    EachOrNull::<Box<Presence<ShiftFilter>>>::default().with_any(Box::new(Presence::Absent));
+  alike(
+    &read(&Only(shifts, boxed_absent_shifts.into())),
+    &Filter::always(),
+  );
+  let empty_shift = || present(Presence::Value(ShiftFilter::default()));
+  alike(
+    &read(&Only(
+      shifts,
+      EachOrNull::<Presence<ShiftFilter>>::default()
+        .with_any(empty_shift())
+        .into(),
+    )),
+    &shifts.any(Filter::always()),
+  );
+  alike(
+    &read(&Only(
+      shifts,
+      EachOrNull::<Presence<ShiftFilter>>::default()
+        .with_all(empty_shift())
+        .into(),
+    )),
+    &shifts.all(Filter::always()),
+  );
+  alike(
+    &read(&Only(
+      shifts,
+      EachOrNull::<Presence<ShiftFilter>>::default()
+        .with_none(empty_shift())
+        .into(),
+    )),
+    &shifts.none(Filter::always()),
+  );
+
+  // `Null` stays refused everywhere.
+  let gate = Gate::trusted(&Settings::new());
+  for refused in [
+    or_of(vec![Presence::Null]),
+    and_of(vec![Presence::Null]),
+    OptionalFilter {
+      not: Presence::Value(Presence::Null),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      project: To::default()
+        .with_is(present(Presence::<ProjectFilter>::Null))
+        .into(),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      parts: Each::default()
+        .with_any(present(Presence::<IssueFilter>::Null))
+        .into(),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      parts: Each::default()
+        .with_all(present(Presence::<IssueFilter>::Null))
+        .into(),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      parts: Each::default()
+        .with_none(present(Presence::<IssueFilter>::Null))
+        .into(),
+      ..OptionalFilter::default()
+    },
+  ] {
+    let why = heard(gate.read(&refused), false).0;
+    assert!(matches!(why, Some(Rejection::Null(_))), "{why:?}")
+  }
+  let null_shift = Only(
+    shifts,
+    EachOrNull::<Presence<ShiftFilter>>::default()
+      .with_any(present(Presence::<ShiftFilter>::Null))
+      .into(),
+  );
+  let why = heard(gate.read(&null_shift), false).0;
+  assert!(matches!(why, Some(Rejection::Null(_))), "{why:?}");
+
+  // Absent entries still count against `Limit::Nodes`.
+  let one_node = Settings::new().with_limits(Limits::caps().with(Limit::Nodes, 1));
+  let gate_one = Gate::untrusted(&one_node);
+  let over_one = Rejection::Limit(LimitRejection::new(Limit::Nodes, 1));
+  assert!(
+    gate_one
+      .read(&or_of(vec![Presence::Absent]))
+      .into_asked()
+      .is_ok()
+  );
+  assert_eq!(
+    gate_one
+      .read(&or_of(vec![Presence::Absent, Presence::Absent]))
+      .into_asked()
+      .err(),
+    Some(over_one)
+  );
+  assert!(
+    gate_one
+      .read(&and_of(vec![Presence::Absent]))
+      .into_asked()
+      .is_ok()
+  );
+  assert_eq!(
+    gate_one
+      .read(&and_of(vec![Presence::Absent, Presence::Absent]))
+      .into_asked()
+      .err(),
+    Some(over_one)
+  );
+
+  let zero_nodes = Settings::new().with_limits(Limits::caps().with(Limit::Nodes, 0));
+  let gate_zero = Gate::untrusted(&zero_nodes);
+  let over_zero = Rejection::Limit(LimitRejection::new(Limit::Nodes, 0));
+  for over_case in [
+    OptionalFilter {
+      not: Presence::Value(Presence::Absent),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      project: To::default()
+        .with_is(present(Presence::<ProjectFilter>::Absent))
+        .into(),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      parts: Each::default()
+        .with_any(present(Presence::<IssueFilter>::Absent))
+        .into(),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      parts: Each::default()
+        .with_all(present(Presence::<IssueFilter>::Absent))
+        .into(),
+      ..OptionalFilter::default()
+    },
+    OptionalFilter {
+      parts: Each::default()
+        .with_none(present(Presence::<IssueFilter>::Absent))
+        .into(),
+      ..OptionalFilter::default()
+    },
+  ] {
+    assert_eq!(
+      gate_zero.read(&over_case).into_asked().err(),
+      Some(over_zero)
+    )
+  }
+  for shift_case in [
+    EachOrNull::<Presence<ShiftFilter>>::default()
+      .with_any(present(Presence::<ShiftFilter>::Absent)),
+    EachOrNull::<Presence<ShiftFilter>>::default()
+      .with_all(present(Presence::<ShiftFilter>::Absent)),
+    EachOrNull::<Presence<ShiftFilter>>::default()
+      .with_none(present(Presence::<ShiftFilter>::Absent)),
+  ] {
+    assert_eq!(
+      gate_zero
+        .read(&Only(shifts, shift_case.into()))
+        .into_asked()
+        .err(),
+      Some(over_zero)
+    )
+  }
+}
+
+/// An incomplete `Span` still measures whichever end is present, so a limit beats the missing-end
+/// null refusal.
+#[test]
+fn incomplete_span_reports_limit_before_missing_end() {
+  members!(Window: Anywhere {
+    0 START start: String => String, Never;
+    1 END end: String => String, Never;
+  } []);
+
+  impl Composite for Window {
+    type Ops = ops::Ordered;
+  }
+
+  impl Ranged for Window {
+    type Point = String;
+    const START: Path<Self, String> = Window::START;
+    const END: Path<Self, String> = Window::END;
+  }
+
+  members!(Event: Ready {
+    0 ID id: i64 => i64, Never;
+    1 WINDOW window: Window => Whole<Window>, Never;
+  } []);
+  keyed!(Event, i64, (ID: i64));
+
+  let settings = Settings::new().with_limits(Limits::untrusted().with(Limit::OperandBytes, 1));
+  let gate = Gate::untrusted(&settings);
+  let over = Rejection::Limit(LimitRejection::new(Limit::OperandBytes, 1));
+
+  for span in [
+    Span::default().with_start(String::from("ab")),
+    Span::default()
+      .with_start(String::from("ab"))
+      .with_end(Presence::Null),
+    Span::default().with_end(String::from("ab")),
+    Span::default()
+      .with_start(Presence::Null)
+      .with_end(String::from("ab")),
+  ] {
+    for input in [
+      Stretch::default().with_overlaps(span.clone()),
+      Stretch::default().with_encloses(span.clone()),
+      Stretch::default().with_enclosed_by(span),
+    ] {
+      let req = gate.read(&Only(Event::WINDOW, Presence::Value(input)));
+      assert_eq!(gate.check(req).err(), Some(over));
+    }
+  }
+
+  // Within the byte limit, the missing end is still reported as a null refusal.
+  let small = Stretch::default().with_overlaps(Span::default().with_start(String::from("a")));
+  let err = gate
+    .check(gate.read(&Only(Event::WINDOW, Presence::Value(small))))
+    .unwrap_err();
+  assert!(matches!(err, Rejection::Null(_)), "{err:?}");
+}
+
+/// A configured `Limit::Steps` below 8 is enforced during reading, so it beats an earlier null.
+#[test]
+fn configured_steps_limit_beats_earlier_null() {
+  let settings = Settings::new().with_limits(Limits::untrusted().with(Limit::Steps, 1));
+  let gate = Gate::untrusted(&settings);
+  let over = Rejection::Limit(LimitRejection::new(Limit::Steps, 1));
+
+  let filter = IssueFilter {
+    no: Presence::Null,
+    filed: PlaceFilter {
+      city: TextualOrNull::default()
+        .with_eq(String::from("here"))
+        .into(),
+      ..PlaceFilter::default()
+    }
+    .into(),
+    ..IssueFilter::default()
+  };
+  assert_eq!(gate.read(&filter).into_asked().err(), Some(over));
+  assert_eq!(gate.check(gate.read(&filter)).err(), Some(over));
+
+  // Allowing 2 steps lets the path pass so the earlier null is reported.
+  let two = Settings::new().with_limits(Limits::untrusted().with(Limit::Steps, 2));
+  let err = Gate::untrusted(&two)
+    .check(Gate::untrusted(&two).read(&filter))
+    .unwrap_err();
+  assert!(matches!(err, Rejection::Null(_)), "{err:?}");
+}
+
+/// Measuring a whole composite operand stops walking its members as soon as a limit is crossed.
+#[test]
+fn composite_operand_stops_reading_members_at_limit() {
+  use core::cell::Cell as StdCell;
+
+  struct Watched {
+    first: String,
+    second: String,
+    calls_0: StdCell<usize>,
+    calls_1: StdCell<usize>,
+  }
+
+  impl Row for Watched {
+    type Of = Self;
+
+    fn cell(&self, member: u16) -> Cell<'_> {
+      match member {
+        0 => {
+          self.calls_0.set(self.calls_0.get() + 1);
+          Cell::Value(ValueRef::Text(&self.first))
+        }
+        1 => {
+          self.calls_1.set(self.calls_1.get() + 1);
+          Cell::Value(ValueRef::Text(&self.second))
+        }
+        _ => Cell::Null,
+      }
+    }
+
+    fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+      None
+    }
+  }
+
+  impl Members for Watched {
+    type Guarding = Anywhere;
+    const PARTS: Parts = Parts::new(
+      "Watched",
+      &[
+        Path::<Self, String>::new(0).named("first"),
+        Path::<Self, String>::new(1).named("second"),
+      ],
+      &[],
+    );
+  }
+
+  impl Composite for Watched {
+    type Ops = ops::Equal;
+  }
+
+  struct Holder {
+    id: i64,
+    watched: Watched,
+  }
+
+  impl Holder {
+    const ID: Path<Self, i64> = Path::new(0);
+    const WATCHED: Path<Self, Whole<Watched>> = Path::new(1);
+  }
+
+  impl Row for Holder {
+    type Of = Self;
+
+    fn cell(&self, member: u16) -> Cell<'_> {
+      match member {
+        0 => Cell::Value(Number::int(self.id.into()).into()),
+        1 => Cell::Row(&self.watched),
+        _ => Cell::Null,
+      }
+    }
+
+    fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+      None
+    }
+  }
+
+  impl Members for Holder {
+    type Guarding = Ready;
+    const PARTS: Parts = Parts::new(
+      "Holder",
+      &[Self::ID.named("id"), Self::WATCHED.named("watched")],
+      &[],
+    );
+  }
+
+  impl Entity for Holder {
+    type Key = i64;
+    type KeyPaths = (Path<Self, i64>,);
+    const KEY: Self::KeyPaths = (Self::ID,);
+  }
+
+  let settings = Settings::new().with_limits(Limits::untrusted().with(Limit::OperandBytes, 2));
+  let gate = Gate::untrusted(&settings);
+  let input = Only(
+    Holder::WATCHED,
+    Presence::Value(Equal::<Watched>::default().with_eq(Watched {
+      first: String::from("oversized"),
+      second: String::from("ok"),
+      calls_0: StdCell::new(0),
+      calls_1: StdCell::new(0),
+    })),
+  );
+  let err = gate.check(gate.read(&input)).unwrap_err();
+  assert_eq!(
+    err,
+    Rejection::Limit(LimitRejection::new(Limit::OperandBytes, 2))
+  );
+  let Presence::Value(eq_input) = &input.1 else {
+    unreachable!()
+  };
+  let Presence::Value(watched) = eq_input.eq() else {
+    unreachable!()
+  };
+  assert_eq!(watched.calls_0.get(), 1);
+  assert_eq!(watched.calls_1.get(), 0);
+}

@@ -482,7 +482,7 @@ macro_rules! by_name {
       fn storable(v: &Self) -> Result<(), Unstorable> {
         match v {
           $(Self::$other(h) => match <$held as Unknown>::held(h) {
-            Held::Number(n) => Err(Unstorable::new($word, n)),
+            Held::Number(n) => Err(Unstorable::no_name($word, n)),
             Held::Name(_) => Ok(()),
           },)?
           _ => Ok(()),

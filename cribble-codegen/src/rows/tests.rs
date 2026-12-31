@@ -219,11 +219,20 @@ fn on_the_type() -> Options {
 #[test]
 fn a_model_gives_the_items_of_the_derive() {
   let options = on_the_type();
-  let same = |derived: TokenStream, model: &Model, options: &Options| {
-    let model = members(model, options).unwrap();
-    holds_items(&model, ":: cribble ::");
-    assert_eq!(derived.to_string(), TokenStream::from(model).to_string());
-  };
+  let same =
+    |derived: TokenStream, model: &Model, options: &Options, expected_diffs: &[(&str, &str)]| {
+      let model = members(model, options).unwrap();
+      holds_items(&model, ":: cribble ::");
+      let mut from_model = TokenStream::from(model).to_string();
+      for (model_only, derived_form) in expected_diffs {
+        assert!(
+          from_model.contains(model_only),
+          "expected model output to contain {model_only:?}\n{from_model}"
+        );
+        from_model = from_model.replace(model_only, derived_form);
+      }
+      assert_eq!(derived.to_string(), from_model);
+    };
   let issue = Model::entity("Issue", "", &["project_id", "no"], Guarding::Guarded)
     .with_was(vec!["Ticket".into()])
     .with_revision(3)
@@ -320,6 +329,18 @@ fn a_model_gives_the_items_of_the_derive() {
     ),
     &issue,
     &options,
+    &[
+      (
+        ":: cribble :: Link < Issue , Project , :: cribble :: One >",
+        ":: cribble :: LinkBy < Issue , Project , i64 >",
+      ),
+      ("natural :: < i64 >", "natural"),
+      ("natural_each :: < i64 >", "natural_each"),
+      ("natural :: < Option < i64 > >", "natural"),
+      ("natural_each :: < Option < i64 > >", "natural_each"),
+      ("natural :: < String >", "natural"),
+      ("natural_each :: < String >", "natural_each"),
+    ],
   );
   let stay = Model::composite("Stay", "", Ops::Ordered)
     .with_rust("Booked")
@@ -340,6 +361,12 @@ fn a_model_gives_the_items_of_the_derive() {
     .unwrap(),
     &stay,
     &options,
+    &[
+      ("natural :: < i64 >", "natural"),
+      ("natural_each :: < i64 >", "natural_each"),
+      ("natural :: < Text < A > >", "natural"),
+      ("natural_each :: < Text < A > >", "natural_each"),
+    ],
   );
   // constants of their own type, by both ways
   let tag = Model::entity("Tag", "", &["id"], Guarding::Unguarded)
@@ -348,6 +375,10 @@ fn a_model_gives_the_items_of_the_derive() {
     entity_of("#[cribble(unguarded, fields)] pub struct Tag { #[cribble(key)] id: i64 }"),
     &tag,
     &Options::new(),
+    &[
+      ("natural :: < i64 >", "natural"),
+      ("natural_each :: < i64 >", "natural_each"),
+    ],
   );
 }
 
@@ -437,10 +468,11 @@ fn a_generator_says_where_cribble_and_the_type_are() {
     "pub (crate) enum IssueFields { }",
     "impl IssueFields {",
     "pub (crate) const NAMED :",
-    // what a method gives is held to the type that the model says
+    // both methods and fields from a model are held to the type that the model says
     "natural :: < String > (self . named ())",
     "natural_each :: < String > (self . named () , __f)",
-    "natural (& self . id)",
+    "natural :: < i64 > (& self . id)",
+    "Link < crate :: rows :: Row , crate :: rows :: Label , crate :: kept :: cribble :: Many >",
     "held (0 , \"labels\" , IssueFields :: LABEL_IDS)",
     "for crate :: rows :: Row {",
   ] {
@@ -480,5 +512,78 @@ fn a_text_that_is_no_rust_is_told_and_never_written() {
   assert_eq!(
     why(&Model::composite("Money", "", Ops::Opaque)),
     "`Money` has no member, and a composite has one at least"
+  );
+}
+
+#[test]
+fn duplicate_unique_points_at_second_unique() {
+  let dup = told(
+    "#[cribble(unguarded, unique(email), unique(email))] struct User { #[cribble(key)] id: i64, email: String }"
+      .into(),
+  );
+  assert_eq!(dup.len(), 1);
+  assert_eq!(dup[0].0, "unique");
+  assert!(
+    dup[0].1.contains("`unique(email)` is there twice"),
+    "{dup:?}"
+  );
+
+  let mixed = told(
+    "#[cribble(unguarded, unique(email))] struct User { #[cribble(key)] id: i64, #[cribble(unique)] email: String }"
+      .into(),
+  );
+  assert_eq!(mixed.len(), 1);
+  assert_eq!(mixed[0].0, "unique");
+  assert!(
+    mixed[0].1.contains("`unique(email)` is there twice"),
+    "{mixed:?}"
+  );
+
+  let swapped = entity_of(
+    "#[cribble(unguarded, unique(a, b), unique(b, a))] struct Pair { #[cribble(key)] id: i64, a: i64, b: i64 }",
+  );
+  assert!(!swapped.is_empty());
+}
+
+#[test]
+fn const_self_fn_ptr_and_unsized_allocator_codegen() {
+  let plain = entity_of(
+    "#[cribble(unguarded, fields)]
+    struct Packet where fn(&Self): Copy {
+      #[cribble(key)] id: i64,
+      #[cribble(bytes)] payload: [u8; Self::WIDTH],
+      digest: Digest<{ Self::WIDTH }>,
+    }",
+  )
+  .to_string();
+  assert!(plain.contains("[u8 ; Packet :: WIDTH]"), "{plain}");
+  assert!(plain.contains("Digest < { Packet :: WIDTH } >"), "{plain}");
+  assert!(plain.contains("fn (& Packet) : Copy"), "{plain}");
+
+  let generic = entity_of(
+    "#[cribble(unguarded, fields, allocator = A)]
+    struct GenericPacket<A: Allocator + ?Sized = Global> where fn(&Self): Copy {
+      #[cribble(key)] id: i64,
+      #[cribble(bytes)] payload: [u8; Self::WIDTH],
+      digest: Digest<{ Self::WIDTH }>,
+      #[cribble(skip)] alloc: PhantomData<A>,
+    }",
+  )
+  .to_string();
+  assert!(
+    generic.contains("[u8 ; < GenericPacket < A > > :: WIDTH]"),
+    "{generic}"
+  );
+  assert!(
+    generic.contains("Digest < { < GenericPacket < A > > :: WIDTH } >"),
+    "{generic}"
+  );
+  assert!(
+    generic.contains("fn (& GenericPacket < A >) : Copy"),
+    "{generic}"
+  );
+  assert!(
+    generic.contains(":: core :: alloc :: Allocator + ? :: core :: marker :: Sized"),
+    "{generic}"
   );
 }

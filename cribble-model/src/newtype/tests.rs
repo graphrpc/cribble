@@ -64,6 +64,10 @@ fn a_flag_has_a_bit_and_never_the_last() {
     "`Rights.READ` is there twice"
   );
   assert!(why(&[("a\u{85}", 1)]).contains("is no name"));
+  assert_eq!(
+    why(&[("r#READ", 1)]),
+    "`Rights`: \"r#READ\" is no name: a name does not begin with `r#`"
+  );
   for ops in [Ops::Equal, Ops::Flags] {
     let told = rights(&[("READ", 1)]).with_ops(ops).check().unwrap_err();
     let want = format!(

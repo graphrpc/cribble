@@ -342,8 +342,7 @@ fn spread<A: Allocator + Clone>(
       (Cell::Value(v), None) if m.kind() == Some(v.kind()) => match m.lacks_form(v) {
         Some(name) => Err(Rejection::Unstorable(UnstorableRejection::new(
           FieldPath::new(of, at.join(below).unwrap_or(at)),
-          name,
-          None,
+          crate::Unstorable::NoName(crate::NoNameUnstorable::new(name, None)),
         ))),
         None => out.put(v, sum).map(|()| true).map_err(Rejection::from),
       },

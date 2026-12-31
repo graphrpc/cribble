@@ -1,6 +1,7 @@
 //! Why a question is not asked, in words that may go to whoever asked.
 use crate::{
-  BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Use, filter::Over, reach::member,
+  BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Unstorable, Use, filter::Over,
+  reach::member,
 };
 use core::fmt;
 use vitrina::View;
@@ -118,14 +119,12 @@ pub enum Rejection {
     /// What is wrong with the value.
     why: BadValue,
   },
-  /// An enum's value that no column of its holds: it is stored by name, and has none here.
+  /// A value that no column of its type holds.
   Unstorable {
     /// The member or the relation.
     field: FieldPath,
-    /// The enum's name.
-    of: &'static str,
-    /// The number that the enum does not know, if it is at hand.
-    number: Option<u32>,
+    /// Why the value cannot be stored.
+    why: Unstorable,
   },
   /// `asciiCi` beside an operator that it cannot fold.
   Unfolded {
@@ -312,16 +311,7 @@ impl fmt::Display for Rejection {
       Self::Operand(OperandRejection { field, ask, why }) => {
         write!(f, "{}: {why}", Named(field, *ask))
       }
-      Self::Unstorable(UnstorableRejection { field, of, number }) => {
-        write!(
-          f,
-          "`{field}`: `{of}` is stored by name, and its unknown value "
-        )?;
-        match number {
-          Some(n) => write!(f, "{n} has none"),
-          None => f.write_str("has none"),
-        }
-      }
+      Self::Unstorable(UnstorableRejection { field, why }) => write!(f, "`{field}`: {why}"),
       Self::Unfolded(UnfoldedRejection { field, ask }) => {
         write!(f, "`{field}`: `asciiCi` cannot stand beside `{ask}`")
       }

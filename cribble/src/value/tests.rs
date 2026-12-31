@@ -44,12 +44,13 @@ fn no_message_shows_a_value() {
     "{:?} {:?} {:?}",
     Meant::Unknown(Held::Name("77777")),
     Held::Number(77777),
-    Unstorable::new("state", 77777)
+    Unstorable::no_name("state", 77777)
   );
   assert_eq!(
     shown,
-    "Unknown(Name(..)) Number(..) Unstorable { of: \"state\", .. }"
+    "Unknown(Name(..)) Number(..) NoName(NoNameUnstorable { of: \"state\", .. })"
   );
+  assert!(!format!("{:?}", NoNameUnstorable::new("state", Some(77777))).contains("77777"));
   assert_eq!(
     [
       i64::read(ValueRef::Text("77777x")).unwrap_err(),

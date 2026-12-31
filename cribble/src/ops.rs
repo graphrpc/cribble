@@ -24,7 +24,7 @@ pub type Ordered = Ops<true, true, false, false, false>;
 pub type Textual = Ops<true, true, true, false, false>;
 
 /// Equality, and the tests on bits. A set of flags is a whole number, and
-/// [`Scalar::lower`](crate::Scalar::lower) lends it with scale 0: one that has a scale meets neither a
+/// [`Scalar::lower`] lends it with scale 0: one that has a scale meets neither a
 /// test on bits nor its `not`, even if it is whole.
 pub type Flags = Ops<true, false, false, true, false>;
 
@@ -102,26 +102,32 @@ pub trait OpsOn<K: Kind>: Sealed {
   const SET: OpSet;
 }
 
-// What is after `Ops<E, O,` for each kind: text, bits, regular expressions.
+/// Every kind has equality and an order, or neither.
+impl<const E: bool, const O: bool, K: Kind> OpsOn<K> for Ops<E, O, false, false, false> {
+  const SET: OpSet = OpSet {
+    eq: E,
+    ord: O,
+    text: false,
+    bits: false,
+    regex: false,
+  };
+}
+
+// What is after `Ops<E, O,` for the kinds that have tests of their own: text, bits, regular
+// expressions.
 macro_rules! on {
-  ($([$($g:ident)*] $k:ident: $t:tt $b:tt $r:tt;)*) => { $(
-    impl<const E: bool, const O: bool $(, const $g: bool)*> OpsOn<kind::$k>
-      for Ops<E, O, $t, $b, $r>
-    {
+  ($($k:ident: $t:tt $b:tt $r:tt;)*) => { $(
+    impl<const E: bool, const O: bool> OpsOn<kind::$k> for Ops<E, O, $t, $b, $r> {
       const SET: OpSet = OpSet { eq: E, ord: O, text: $t, bits: $b, regex: $r };
     }
   )* };
 }
 
 on! {
-  [] Bool: false false false;
-  [B] Number: false B false;
-  [B] Octet: false B false;
-  [] Float: false false false;
-  [T] Text: T false false;
-  [] Text: true false true;
-  [] Bytes: false false false;
-  [] Time: false false false;
+  Number: false true false;
+  Octet: false true false;
+  Text: true false false;
+  Text: true false true;
 }
 
 /// Refuses operators of `K` that `Of` does not have. A derive writes it for a type over another that

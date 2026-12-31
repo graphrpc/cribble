@@ -1,7 +1,8 @@
 //! The inputs as they stand here, held against `cribble_model::inputs`, which generators read.
 use super::{Span, *};
 use crate::{
-  FilterInput, Nullable, Scalar, Set, Whole, fixture::entities::*, kind, ops, read::Reader,
+  Borrows, FilterInput, Nullable, Scalar, Set, Unstorable, Whole, fixture::entities::*, kind, ops,
+  read::Reader,
 };
 use cribble_model::{Of, WORDS, inputs};
 use std::{format, rc::Rc, string::String};
@@ -130,6 +131,16 @@ impl Scalar for Upper {
 
   fn lower(v: &String) -> &str {
     v
+  }
+}
+
+impl Borrows<String> for Upper {
+  fn lower_borrowed(v: &String) -> &str {
+    v
+  }
+
+  fn storable_borrowed(_: &String) -> Result<(), Unstorable> {
+    Ok(())
   }
 }
 

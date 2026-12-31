@@ -571,6 +571,17 @@ impl<A: Allocator + Clone> Walk<'_, A> {
     }
     // whether every value passes it, or none does
     let passes = match (op, &self.out.operands[from..]) {
+      (Op::In, operands) => {
+        if let Some(bits) = declared
+          && operands
+            .iter()
+            .any(|v| matches!(v, Operand::Number(mask) if !is_within(&mask.as_number(), bits)))
+        {
+          let why = UndeclaredBitsRejection::new(field);
+          return Err(Rejection::UndeclaredBits(why));
+        }
+        None
+      }
       (Op::Range, [low, high]) if low > high => {
         return Err(Rejection::ReversedRange(ReversedRangeRejection::new(field)));
       }
@@ -620,10 +631,10 @@ impl<A: Allocator + Clone> Walk<'_, A> {
         let why = BadValue::Kind(BadKind::new(kind, v.get().kind()));
         Err(Rejection::operand(field, ask, why))
       }
-      Given::Unstorable(v) => {
-        let why = UnstorableRejection::new(field, v.of(), v.number());
-        Err(Rejection::Unstorable(why))
-      }
+      Given::Unstorable(crate::Unstorable::UndeclaredBits(_)) => Err(Rejection::UndeclaredBits(
+        UndeclaredBitsRejection::new(field),
+      )),
+      Given::Unstorable(why) => Err(Rejection::Unstorable(UnstorableRejection::new(field, why))),
       Given::Null | Given::Inside => Err(Rejection::Null(NullRejection::new(field, ask))),
     }
   }

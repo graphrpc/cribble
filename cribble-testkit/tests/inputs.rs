@@ -18,6 +18,7 @@
 //! case_a_composite_without_a_filter: E0277, "a composite has one if `impl Filterable for ..` names it", at "InputFor<Spot>); // no filter"
 //! case_a_collection_without_a_filter: E0277, "a composite has one if `impl Filterable for ..` names it", at "InputFor<Vec<Spot>>); // no filter"
 //! case_a_list_of_lists: E0277, "does not say how a row lends it", at "InputFor<Vec<Vec<i64>>>); // of lists"
+//! case_borrows_inner_generic_input_for: E0277, "this operand cannot be borrowed for `i64`", at "InputFor<Tagged<i64>>); // borrows inner"
 #![allow(dead_code, unexpected_cfgs)]
 
 use cribble::{
@@ -734,3 +735,84 @@ struct Wrong(InputFor<Vec<Spot>>); // no filter
 
 #[cfg(case_a_list_of_lists)]
 struct Wrong(InputFor<Vec<Vec<i64>>>); // of lists
+
+#[derive(Clone, Debug, PartialEq, cribble::Scalar)]
+#[cribble(borrows = inner)]
+struct Tagged<T: cribble::Scalar<Value = T>>(T);
+
+#[cfg(case_borrows_inner_generic_input_for)]
+struct Wrong(InputFor<Tagged<i64>>); // borrows inner
+
+#[test]
+fn rc_and_arc_bytes_work_in_filter_inputs_and_borrows_inner_uses_inner_input() {
+  use std::{rc::Rc, sync::Arc};
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct RowWithTag {
+    #[cribble(key)]
+    id: i64,
+    tag: Tagged<i64>,
+  }
+
+  #[derive(Default)]
+  struct TagFilter {
+    tag: Presence<Ordered<i64>>,
+  }
+
+  impl FilterInput for TagFilter {
+    type Of = RowWithTag;
+
+    fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, RowWithTag, A>) {
+      r.member(RowWithTag::TAG, &self.tag);
+    }
+  }
+
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let tag_filter = TagFilter {
+    tag: Presence::Value(Ordered::default().with_eq(7)),
+  };
+  let checked = gate.check(gate.read(&tag_filter)).unwrap();
+  assert!(checked.matcher().unwrap().matches(&RowWithTag {
+    id: 1,
+    tag: Tagged(7),
+  }));
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct BlobRow {
+    #[cribble(key)]
+    id: i64,
+    #[cribble(bytes)]
+    rc_raw: Rc<[u8]>,
+    #[cribble(bytes)]
+    arc_raw: Arc<[u8]>,
+  }
+
+  #[derive(Default)]
+  struct BlobFilter {
+    rc_raw: Presence<Ordered<Rc<[u8]>>>,
+    arc_raw: Presence<Ordered<Arc<[u8]>>>,
+  }
+
+  impl FilterInput for BlobFilter {
+    type Of = BlobRow;
+
+    fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, BlobRow, A>) {
+      r.member(BlobRow::RC_RAW, &self.rc_raw);
+      r.member(BlobRow::ARC_RAW, &self.arc_raw);
+    }
+  }
+
+  let blob_filter = BlobFilter {
+    rc_raw: Presence::Value(Ordered::default().with_eq(Rc::from(&b"hi"[..]))),
+    arc_raw: Presence::Value(Ordered::default().with_eq(Arc::from(&b"yo"[..]))),
+  };
+  let checked = gate.check(gate.read(&blob_filter)).unwrap();
+  assert!(checked.matcher().unwrap().matches(&BlobRow {
+    id: 1,
+    rc_raw: Rc::from(&b"hi"[..]),
+    arc_raw: Arc::from(&b"yo"[..]),
+  }));
+}

@@ -16,6 +16,7 @@ use core::{
   any::{Any, TypeId},
   fmt,
   marker::PhantomData,
+  ops::ControlFlow,
 };
 use cribble_model::{MAX_KEY_PARTS, NullPlace, PolicyWord, is_name};
 use std::alloc::Global;
@@ -177,8 +178,25 @@ const fn earlier(was: &'static [&'static str]) -> &'static [&'static str] {
   was
 }
 
+const fn same_kind(a: Option<KindName>, b: Option<KindName>) -> bool {
+  match (a, b) {
+    (None, None) => true,
+    (Some(a), Some(b)) => match a {
+      KindName::Bool => matches!(b, KindName::Bool),
+      KindName::Number => matches!(b, KindName::Number),
+      KindName::Float => matches!(b, KindName::Float),
+      KindName::Text => matches!(b, KindName::Text),
+      KindName::Bytes => matches!(b, KindName::Bytes),
+      KindName::Time => matches!(b, KindName::Time),
+    },
+    _ => false,
+  }
+}
+
 /// A key, or a `unique`: every part starts at a member that is here and is no collection.
-const fn names(members: &[MemberMeta], set: &[Steps]) {
+/// For a key, a direct member of this type must match the kind of its path; for a `unique`, it
+/// must support equality.
+const fn names(members: &[MemberMeta], set: &[Steps], key_facts: Option<&[Facts]>) {
   assert!(!set.is_empty(), "a `unique` names no member");
   let mut i = 0;
   while i < set.len() {
@@ -193,6 +211,18 @@ const fn names(members: &[MemberMeta], set: &[Steps]) {
       matches!(members[n as usize].list(), ListKind::No),
       "a key or a `unique` names a collection"
     );
+    if set[i].len() == 1 {
+      match key_facts {
+        Some(facts) => assert!(
+          same_kind(members[n as usize].kind(), facts[i].kind()),
+          "a key part is of another kind than its member"
+        ),
+        None => assert!(
+          members[n as usize].ops().eq(),
+          "a `unique` member must support equality"
+        ),
+      }
+    }
     i += 1
   }
 }
@@ -427,10 +457,15 @@ impl Meta {
     let members = self.parts.members;
     let mut i = 0;
     match self.standing {
-      Standing::Rows(RowsStanding { key, unique, .. }) => {
-        names(members, key);
+      Standing::Rows(RowsStanding {
+        key,
+        key_facts,
+        unique,
+        ..
+      }) => {
+        names(members, key, Some(key_facts));
         while i < unique.len() {
-          names(members, unique[i]);
+          names(members, unique[i], None);
           i += 1
         }
       }
@@ -466,6 +501,14 @@ impl Meta {
   pub const fn key(&self) -> &'static [Steps] {
     match self.standing {
       Standing::Rows(RowsStanding { key, .. }) => key,
+      Standing::Whole(_) => &[],
+    }
+  }
+
+  /// What each part of its key is declared as in `Entity::KeyPaths`.
+  pub(crate) const fn key_facts(&self) -> &'static [Facts] {
+    match self.standing {
+      Standing::Rows(RowsStanding { key_facts, .. }) => key_facts,
       Standing::Whole(_) => &[],
     }
   }
@@ -567,6 +610,8 @@ pub enum Standing {
   Rows {
     /// The parts of its key.
     key: &'static [Steps],
+    /// What each part of its key is declared as in `Entity::KeyPaths`.
+    key_facts: &'static [Facts],
     /// The other sets of members that name at most one row.
     unique: &'static [&'static [Steps]],
     /// Makes its guard, if it has one.
@@ -608,6 +653,7 @@ impl<T: Composite, By> Stands<T> for Inside<By> {
 const fn rows<T: Entity>(guard: Option<GuardFn>) -> Standing {
   Standing::Rows(RowsStanding {
     key: <T::KeyPaths as KeyPaths<T>>::STEPS,
+    key_facts: <T::KeyPaths as KeyPaths<T>>::FACTS,
     unique: T::UNIQUE,
     guard,
   })
@@ -712,6 +758,9 @@ pub trait KeyPaths<E>: Copy + Sealed {
   const STEPS: &'static [Steps];
 
   #[doc(hidden)]
+  const FACTS: &'static [Facts];
+
+  #[doc(hidden)]
   fn each<'a>(v: &'a Self::Value, f: &mut dyn FnMut(Cell<'a>));
 }
 
@@ -723,6 +772,7 @@ macro_rules! keys {
     {
       type Value = $value;
       const STEPS: &'static [Steps] = &[$(E::KEY.$n.at()),+];
+      const FACTS: &'static [Facts] = &[$($K::FACTS),+];
       fn each<'a>($v: &'a Self::Value, f: &mut dyn FnMut(Cell<'a>)) {
         $(f($K::as_cell($part));)+
       }
@@ -798,17 +848,36 @@ pub(crate) fn leaves(
   at: Steps,
   f: &mut dyn FnMut(Steps, &'static MemberMeta) -> bool,
 ) -> bool {
-  (0..).zip(of.members()).all(|(n, m)| {
+  try_leaves(of, at, &mut |at, m| {
+    ControlFlow::<core::convert::Infallible, bool>::Continue(f(at, m))
+  })
+  .is_continue()
+}
+
+/// Like [`leaves`], stopping at once when `f` returns `Break`.
+///
+/// `Break(None)`: a path would have more than eight steps.
+pub(crate) fn try_leaves<B>(
+  of: &'static Meta,
+  at: Steps,
+  f: &mut dyn FnMut(Steps, &'static MemberMeta) -> ControlFlow<B, bool>,
+) -> ControlFlow<Option<B>> {
+  for (n, m) in (0..).zip(of.members()) {
     if !m.derived.is_empty() {
-      return true;
+      continue;
     }
     let Some(at) = at.and(Hop::Member(n)) else {
-      return false;
+      return ControlFlow::Break(None);
     };
-    let stands = f(at, m);
-    match m.inside() {
-      Some(inside) if stands => leaves(inside, at, f),
-      _ => true,
+    let stands = match f(at, m) {
+      ControlFlow::Continue(stands) => stands,
+      ControlFlow::Break(stop) => return ControlFlow::Break(Some(stop)),
+    };
+    if let Some(inside) = m.inside()
+      && stands
+    {
+      try_leaves(inside, at, f)?;
     }
-  })
+  }
+  ControlFlow::Continue(())
 }

@@ -128,7 +128,12 @@ fn a_pointer_takes_no_word() {
   assert_eq!(by_type(&Box::<str>::from("ab")), "\"ab\"");
   assert_eq!(by_type(&Rc::<str>::from("ab")), "\"ab\"");
   assert_eq!(by_type(&Arc::new("ab")), "\"ab\"");
-  assert_eq!(by_type(&Some(Arc::new(vec![Rc::new(1i64)]))), "a list of 1");
+  #[expect(
+    clippy::arc_with_non_send_sync,
+    reason = "tests peeling nested Rc inside Arc on one thread"
+  )]
+  let nested = Some(Arc::new(vec![Rc::new(1i64)]));
+  assert_eq!(by_type(&nested), "a list of 1");
   // at any depth, where words are needed
   assert_eq!(by_words::<UnixNanos, _>(&Box::new(Stamp(4))), "4");
   assert_eq!(

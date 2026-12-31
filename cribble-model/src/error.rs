@@ -1,7 +1,7 @@
 //! What a model or an option got wrong.
 use crate::{MAX_KEY_PARTS, MAX_STEPS, Ops};
 use core::fmt;
-use std::string::String;
+use std::{string::String, vec::Vec};
 use vitrina::View;
 
 #[cfg(test)]
@@ -101,6 +101,13 @@ pub enum ModelError {
   EmptyUnique {
     /// The definition.
     definition: String,
+  },
+  /// Two `unique` declarations name the same members in the same order.
+  SameUnique {
+    /// The definition.
+    definition: String,
+    /// The members, in order.
+    members: Vec<String>,
   },
   /// A word names a member that is not there.
   NoMember {
@@ -264,10 +271,14 @@ impl fmt::Display for ModelError {
         if d != name {
           write!(f, "`{d}`: ")?
         }
-        write!(
-          f,
-          "{name:?} is no name: a name is not empty and has no control character"
-        )
+        if name.starts_with("r#") {
+          write!(f, "{name:?} is no name: a name does not begin with `r#`")
+        } else {
+          write!(
+            f,
+            "{name:?} is no name: a name is not empty and has no control character"
+          )
+        }
       }
       Self::Twice(TwiceError {
         definition: d,
@@ -305,6 +316,10 @@ impl fmt::Display for ModelError {
       Self::EmptyUnique(EmptyUniqueError { definition: d }) => {
         write!(f, "`{d}`: a `unique` names at least one member")
       }
+      Self::SameUnique(SameUniqueError {
+        definition: d,
+        members,
+      }) => write!(f, "`{d}`: `unique({})` is there twice", members.join(", ")),
       Self::NoMember(NoMemberError {
         definition: d,
         member,

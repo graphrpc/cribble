@@ -49,8 +49,8 @@ struct MemberParts {
   constant: Ident,
   /// `&self.title`, or `self.title()`.
   read: TokenStream,
-  /// Whether a method reads it. What that gives is held to `ty`; a field is of that type as it is.
-  by_method: bool,
+  /// Whether `Row::cell` and `Row::each` hold the value to `ty`.
+  typed: bool,
   ty: Type,
   words: Option<Layer>,
 }
@@ -58,7 +58,7 @@ struct MemberParts {
 /// The words of a member, read as Rust.
 #[derive(Clone)]
 enum Layer {
-  As(Type),
+  As(Box<Type>),
   Bytes,
   List(Box<Layer>),
   Set(Box<Layer>),
@@ -75,6 +75,10 @@ struct RelationParts {
 enum TieParts {
   /// One member holds the whole key of the target, or a list of such keys.
   Held(usize),
+  /// One member holds the whole key of the target, fixed to `One`.
+  HeldOne(usize),
+  /// One member holds a list of the target's keys, fixed to `Many`.
+  HeldMany(usize),
   /// Several members hold it, part by part.
   Reference(Vec<usize>),
   /// The reference that is read backward.
@@ -155,7 +159,7 @@ impl MemberParts {
     Ok(Self {
       constant: rust(of, "the name of a constant", &member.constant())?,
       read,
-      by_method: member.access().is_methods(),
+      typed: true,
       ty: rust(of, "a type", member.rust())?,
       words: member.words().map(|w| Layer::new(of, w)).transpose()?,
     })
@@ -171,7 +175,7 @@ impl Layer {
   fn new(of: &str, words: &Words) -> Result<Self, CodegenError> {
     let inside = |words| Self::new(of, words).map(Box::new);
     Ok(match words {
-      Words::As(codec) => Self::As(rust(of, "a type", codec)?),
+      Words::As(codec) => Self::As(Box::new(rust(of, "a type", codec)?)),
       Words::List(words) => Self::List(inside(words)?),
       Words::Set(words) => Self::Set(inside(words)?),
       Words::Nullable(words) => Self::Nullable(inside(words)?),
@@ -245,9 +249,9 @@ impl RelationParts {
     let place = |name: &str| places.get(name).copied();
     let tokens = |text: &str| rust::<TokenStream>(of, "a constant", text);
     let tie = match relation.tie() {
-      Tie::References(tie) => TieParts::Held(place(tie.list()).unwrap_or_default()),
+      Tie::References(tie) => TieParts::HeldMany(place(tie.list()).unwrap_or_default()),
       Tie::Reference(tie) => match tie.by() {
-        [one] => TieParts::Held(place(one).unwrap_or_default()),
+        [one] => TieParts::HeldOne(place(one).unwrap_or_default()),
         by => TieParts::Reference(by.iter().filter_map(|name| place(name)).collect()),
       },
       Tie::Back(tie) => TieParts::Back {
@@ -315,6 +319,7 @@ fn write(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
     }
   });
   let alias = parts.head.alias();
+  let check = parts.head.allocator_check();
   let leaves = parts.members.iter().filter_map(|m| {
     let codec = m.words.as_ref()?.codec()?;
     let at = pointing(codec.span());
@@ -337,6 +342,7 @@ fn write(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
     #[allow(deprecated, long_running_const_eval, private_interfaces)]
     const _: () = {
       #alias
+      #check
       #(#leaves)*
       #constants
       #row
@@ -442,6 +448,15 @@ fn link(
         quote_spanned!(at=> #near::layers::held(#n, #name, #constant)),
       )
     }
+    TieParts::HeldOne(place) | TieParts::HeldMany(place) => {
+      let m = &parts.members[*place];
+      let constant = parts.member(m);
+      let one = matches!(&relation.tie, TieParts::HeldOne(_));
+      (
+        linked(one),
+        quote_spanned!(at=> #near::layers::held(#n, #name, #constant)),
+      )
+    }
     TieParts::Reference(by) => {
       let pairs = by.iter().enumerate().map(|(i, place)| {
         let mine = parts.member(&parts.members[*place]);
@@ -490,7 +505,7 @@ fn row(parts: &RowParts, cribble: &Path) -> TokenStream {
         }
         None => {
           let lend = Ident::new(if many { "natural_each" } else { "natural" }, at);
-          let gives = m.by_method.then(|| quote_spanned!(at=> ::<#ty>));
+          let gives = m.typed.then(|| quote_spanned!(at=> ::<#ty>));
           quote_spanned!(at=> #near::layers::#lend #gives (#read #more))
         }
       };

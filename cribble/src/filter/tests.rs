@@ -35,7 +35,7 @@ pub(super) fn alike<E>(one: &Filter<E>, other: &Filter<E>) {
   let operands = |f: &Made| -> Vec<_> {
     let given = f.operands.iter().map(|v| match v {
       Given::Value(v) => (Some(v.clone()), None),
-      Given::Unstorable(v) => (None, Some((v.of, v.number))),
+      Given::Unstorable(v) => (None, Some(*v)),
       Given::Null | Given::Inside => (None, None),
     });
     given.collect()
@@ -54,7 +54,7 @@ pub(super) fn unordered<E>(f: &Filter<E>) -> String {
       },
       Given::Null => "null".into(),
       Given::Inside => "inside".into(),
-      Given::Unstorable(v) => format!("{} {:?}", v.of, v.number),
+      Given::Unstorable(v) => format!("{v}"),
     }
   }
   fn text(f: &Made, at: usize) -> String {

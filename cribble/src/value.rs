@@ -197,39 +197,100 @@ impl fmt::Display for BadValue {
 
 impl core::error::Error for BadValue {}
 
-/// A value that has no form in its column: one that an enum, stored by name, holds as a number it
-/// does not know. The message names the number, and `Debug` does not.
+/// A value that cannot be stored in its column: an enum's unknown number where it is stored by
+/// name, a catch-all holding a value that the enum already knows, or a set of flags with
+/// undeclared bits.
+///
+/// `Display` names an unknown number where it is at hand, and `Debug` does not.
+#[vitrina::variants(suffix = Unstorable, view(view = copy, new(const), get(const)))]
 #[derive(Clone, Copy, PartialEq, Eq, View)]
-#[view(view = copy, get(const))]
-pub struct Unstorable {
-  /// The enum's name.
-  of: &'static str,
-  /// The number.
-  number: u32,
+#[view(view = copy, unwrap, try_unwrap)]
+#[non_exhaustive]
+pub enum Unstorable {
+  /// An unknown number of an enum that is stored by name.
+  NoName {
+    /// The enum's name.
+    of: &'static str,
+    /// The number that the enum does not know, if it is at hand.
+    number: Option<u32>,
+  },
+  /// A catch-all holding the name or the number of a value that the enum already knows.
+  #[variant(derive(Debug))]
+  Known {
+    /// The enum's name.
+    of: &'static str,
+    /// The known value's name.
+    value: &'static str,
+  },
+  /// A value that sets a bit which its flags type does not declare.
+  #[variant(derive(Debug))]
+  UndeclaredBits {
+    /// The type's name.
+    of: &'static str,
+  },
 }
 
 impl Unstorable {
-  /// The enum's name, and the number.
-  pub const fn new(of: &'static str, number: u32) -> Self {
-    Self { of, number }
+  /// An unknown number of an enum that is stored by name.
+  pub const fn no_name(of: &'static str, number: u32) -> Self {
+    Self::NoName(NoNameUnstorable::new(of, Some(number)))
+  }
+
+  /// A catch-all holding the name or the number of a value that the enum already knows.
+  pub const fn known(of: &'static str, value: &'static str) -> Self {
+    Self::Known(KnownUnstorable::new(of, value))
+  }
+
+  /// A value that sets a bit which its flags type does not declare.
+  pub const fn undeclared_bits(of: &'static str) -> Self {
+    Self::UndeclaredBits(UndeclaredBitsUnstorable::new(of))
+  }
+
+  /// The type's name.
+  pub const fn of(self) -> &'static str {
+    match self {
+      Self::NoName(v) => v.of,
+      Self::Known(v) => v.of,
+      Self::UndeclaredBits(v) => v.of,
+    }
   }
 }
 
-impl fmt::Debug for Unstorable {
+impl fmt::Debug for NoNameUnstorable {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("Unstorable")
+    f.debug_struct("NoNameUnstorable")
       .field("of", &self.of)
       .finish_non_exhaustive()
   }
 }
 
+impl fmt::Debug for Unstorable {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::NoName(v) => f.debug_tuple("NoName").field(v).finish(),
+      Self::Known(v) => f.debug_tuple("Known").field(v).finish(),
+      Self::UndeclaredBits(v) => f.debug_tuple("UndeclaredBits").field(v).finish(),
+    }
+  }
+}
+
 impl fmt::Display for Unstorable {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(
-      f,
-      "`{}` is stored by name, and its unknown value {} has none",
-      self.of, self.number
-    )
+    match self {
+      Self::NoName(NoNameUnstorable { of, number }) => {
+        write!(f, "`{of}` is stored by name, and its unknown value ")?;
+        match number {
+          Some(n) => write!(f, "{n} has none"),
+          None => f.write_str("has none"),
+        }
+      }
+      Self::Known(KnownUnstorable { of, value }) => {
+        write!(f, "`{of}` already knows `{value}` as a variant of its own")
+      }
+      Self::UndeclaredBits(UndeclaredBitsUnstorable { of }) => {
+        write!(f, "`{of}` has a bit that its type does not declare")
+      }
+    }
   }
 }
 

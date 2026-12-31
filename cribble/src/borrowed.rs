@@ -8,7 +8,7 @@ use crate::{
 };
 use core::{marker::PhantomData, ops::Range};
 use packvec::{InlineSize, Utf8Bytes};
-use std::{alloc::Allocator, boxed::Box, string::String, vec::Vec};
+use std::{alloc::Allocator, boxed::Box, rc::Rc, string::String, vec::Vec};
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +16,8 @@ mod tests;
 /// A text stands for itself, whatever it lies in, and so do bytes. Where they have one length, an
 /// array of that length alone does: others would find nothing, and in silence.
 macro_rules! as_it_stands {
-  ($($v:ty [$($of:tt)*] => $codec:ty as $lent:ty $(, $n:ident of them)?;)*) => { $(
+  ($($(#[$attr:meta])* $v:ty [$($of:tt)*] => $codec:ty as $lent:ty $(, $n:ident of them)?;)*) => { $(
+    $(#[$attr])*
     impl<$($of)*> Borrows<$v> for $codec {
       fn lower_borrowed(v: &$v) -> &$lent {
         const {
@@ -49,6 +50,17 @@ as_it_stands! {
   [u8; N] [T: Octets, const N: usize] => Blob<T> as [u8], N of them;
   Vec<u8, B> [T: Octets, B: Allocator] => Blob<T> as [u8];
   Box<[u8], B> [T: Octets, B: Allocator] => Blob<T> as [u8];
+  #[allow(
+    clippy::disallowed_types,
+    reason = "borrows through a caller-owned pointer without allocating"
+  )]
+  Rc<[u8]> [T: Octets] => Blob<T> as [u8];
+  #[cfg(target_has_atomic = "ptr")]
+  #[allow(
+    clippy::disallowed_types,
+    reason = "borrows through a caller-owned pointer without allocating"
+  )]
+  std::sync::Arc<[u8]> [T: Octets] => Blob<T> as [u8];
   packvec::Vec<u8, N, B> [T: Octets, N: InlineSize, B: Allocator] => Blob<T> as [u8];
 }
 

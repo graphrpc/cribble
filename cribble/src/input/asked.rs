@@ -1,8 +1,8 @@
 //! Which input belongs to a type.
 use super::*;
 use crate::{
-  Composite, Entity, Field, FilterInput, List, Members, Nullable, Scalar, SortKey, Whole, ops::Ops,
-  sealed::Sealed,
+  Borrows, Composite, Entity, Field, FilterInput, List, Members, Nullable, Scalar, SortKey, Whole,
+  ops::Ops, sealed::Sealed,
 };
 
 /// The input for a field of that type: `InputFor<Option<String>>` is `TextualOrNull<String>`.
@@ -10,6 +10,10 @@ use crate::{
 /// It follows from what the field is, however that is kept: `Option<Rc<str>>` has the same input.
 /// Of a composite it is the filter that its [`Filterable`] names. A field that takes words says them
 /// as a [`Shape`](crate::Shape) instead, and there is no name for its input.
+///
+/// A scalar that does not [`Borrows`](crate::Borrows) its own value (such as a generic newtype with
+/// `#[cribble(borrows = inner)]`) has no `InputFor`: write the input over the borrowed type instead,
+/// for instance `Ordered<i64>` for a `Tagged<i64>`.
 ///
 /// ```
 /// use cribble::{
@@ -180,12 +184,18 @@ pub trait Element<A: Allocator>: Asked<A> {
   type ManyOrNull<F>;
 }
 
-impl<K: Scalar<Ops: Takes>, A: Allocator> Asked<A> for K {
+impl<K: Scalar<Ops: Takes>, A: Allocator> Asked<A> for K
+where
+  K: Borrows<<K as Scalar>::Value>,
+{
   type Input = <K::Ops as Takes>::Input<K::Value, A>;
   type OrNull = <K::Ops as Takes>::OrNull<K::Value, A>;
 }
 
-impl<K: Scalar<Ops: Takes>, A: Allocator> Element<A> for K {
+impl<K: Scalar<Ops: Takes>, A: Allocator> Element<A> for K
+where
+  K: Borrows<<K as Scalar>::Value>,
+{
   type Many<F> = Items<K::Value, F, A>;
   type ManyOrNull<F> = ItemsOrNull<K::Value, F, A>;
 }

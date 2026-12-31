@@ -33,6 +33,21 @@
 //! case_a_whole_with_a_list: E0080, "a composite is compared as a whole, and one of its members cannot be", at "ops = equal"
 //! case_a_range_of_two_types: E0308, "mismatched types", at "String, // no number"
 //! case_a_whole_that_is_not_compared: E0277, "this type's operators do not include equality"
+//! case_entity_non_allocator: E0277, "Allocator", at "allocator = A)] // entity non-alloc"
+//! case_composite_non_allocator: E0277, "Allocator", at "allocator = A)] // composite non-alloc"
+//! case_unique_on_opaque_composite: E0080, "a `unique` member must support equality"
+//! case_handwritten_unique_on_opaque_member: E0080, "a `unique` member must support equality"
+//! case_handwritten_key_wrong_kind: E0080, "a key part is of another kind than its member"
+//! case_entity_written_raw_name: "a name does not begin with `r#`", at ""r#Issue""
+//! case_entity_written_raw_was: "a name does not begin with `r#`", at ""r#Ticket""
+//! case_composite_written_raw_name: "a name does not begin with `r#`", at ""r#Place""
+//! case_composite_written_raw_was: "a name does not begin with `r#`", at ""r#Spot""
+//! case_member_written_raw_name: "a name does not begin with `r#`", at ""r#title""
+//! case_member_written_raw_was: "a name does not begin with `r#`", at ""r#old""
+//! case_duplicate_unique: "`unique(email)` is there twice", at "unique(email))] // dup"
+//! case_model_field_type_mismatch: E0308, "mismatched types"
+//! case_model_references_on_single_field: E0308, "mismatched types"
+//! case_model_reference_on_list_field: E0308, "mismatched types"
 #![allow(unexpected_cfgs, dead_code)]
 
 use cribble::{
@@ -121,6 +136,10 @@ impl GuardIn for Plan {
   }
 }
 
+#[expect(
+  clippy::duplicated_attributes,
+  reason = "two composite unique constraints share a member"
+)]
 #[derive(cribble::Entity)]
 #[cribble(guarded, name = "issue", was = "ticket", was = "bug", revision = 3)]
 #[cribble(
@@ -387,7 +406,7 @@ fn said<T: Members>() -> Vec<String> {
     format!("{:?}", T::PARTS).contains("closed: true"),
   )];
   let steps = |of: &Steps| {
-    let hops: Vec<String> = of.iter().map(|hop| shown_hop(hop)).collect();
+    let hops: Vec<String> = of.iter().map(shown_hop).collect();
     hops.join(".")
   };
   let sets = |of: &[Steps]| of.iter().map(steps).collect::<Vec<_>>().join(", ");
@@ -940,4 +959,479 @@ struct Elsewhere {
 #[cfg(case_a_whole_that_is_not_compared)]
 fn of_a_whole() -> Filter<Wide> {
   Wide::DEEP.eq(Deep::default())
+}
+
+#[test]
+fn self_bounded_composite_works_inside_box() {
+  trait Tagged {}
+
+  #[derive(cribble::Composite)]
+  struct SelfPoint
+  where
+    Self: Tagged,
+  {
+    x: i64,
+  }
+
+  impl Tagged for SelfPoint {}
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct PointHolder {
+    #[cribble(key)]
+    id: i64,
+    point: Box<SelfPoint>,
+  }
+
+  let row = PointHolder {
+    id: 1,
+    point: Box::new(SelfPoint { x: 42 }),
+  };
+  assert_eq!(check_row(&row), Ok(()));
+}
+
+#[test]
+fn model_codegen_checks_field_types_and_relation_cardinality() {
+  use cribble_codegen::members;
+  use cribble_model::{
+    Guarding, Member, Model, Options, ReferenceTie, ReferencesTie, Relation, Tie,
+  };
+  use proc_macro2::TokenStream;
+
+  let book = Model::entity("Book", "rows", &["id"], Guarding::Unguarded)
+    .with_members(vec![Member::new("id", "i64")]);
+  let emitted = TokenStream::from(members(&book, &Options::new()).unwrap()).to_string();
+  assert!(
+    emitted.contains("natural :: < i64 > (& self . id)"),
+    "{emitted}"
+  );
+  assert!(
+    emitted.contains("natural_each :: < i64 > (& self . id , __f)"),
+    "{emitted}"
+  );
+
+  let rel_many = Model::entity("Order", "rows", &["id"], Guarding::Unguarded)
+    .with_members(vec![
+      Member::new("id", "i64"),
+      Member::new("owner_id", "i64"),
+    ])
+    .with_relations(vec![Relation::new(
+      "owners",
+      "User",
+      "rows::User",
+      Tie::References(ReferencesTie::new("owner_id")),
+    )]);
+  let emitted_many = TokenStream::from(members(&rel_many, &Options::new()).unwrap()).to_string();
+  assert!(
+    emitted_many.contains("Link < rows :: Order , rows :: User , :: cribble :: Many >"),
+    "{emitted_many}"
+  );
+
+  let rel_one = Model::entity("Order", "rows", &["id"], Guarding::Unguarded)
+    .with_members(vec![
+      Member::new("id", "i64"),
+      Member::new("owner_ids", "Vec<i64>"),
+    ])
+    .with_relations(vec![Relation::new(
+      "owner",
+      "User",
+      "rows::User",
+      Tie::Reference(ReferenceTie::new(vec!["owner_ids".into()])),
+    )]);
+  let emitted_one = TokenStream::from(members(&rel_one, &Options::new()).unwrap()).to_string();
+  assert!(
+    emitted_one.contains("Link < rows :: Order , rows :: User , :: cribble :: One >"),
+    "{emitted_one}"
+  );
+}
+
+#[cfg(case_entity_non_allocator)]
+#[derive(cribble::Entity)]
+#[cribble(unguarded, allocator = A)] // entity non-alloc
+struct BadEntityAlloc<A = Global> {
+  #[cribble(key)]
+  id: i64,
+  #[cribble(skip)]
+  _alloc: std::marker::PhantomData<A>,
+}
+
+#[cfg(case_composite_non_allocator)]
+#[derive(cribble::Composite)]
+#[cribble(allocator = A)] // composite non-alloc
+struct BadCompositeAlloc<A = Global> {
+  x: i64,
+  #[cribble(skip)]
+  _alloc: std::marker::PhantomData<A>,
+}
+
+#[cfg(case_unique_on_opaque_composite)]
+mod opaque_unique {
+  #[derive(cribble::Composite)]
+  struct OpaqueAddress {
+    postcode: i64,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct House {
+    #[cribble(key)]
+    id: i64,
+    #[cribble(unique)]
+    address: OpaqueAddress,
+  }
+}
+
+#[cfg(case_handwritten_unique_on_opaque_member)]
+mod handwritten_opaque_unique {
+  use cribble::{
+    Cell, Composite, Entity, Members, Meta, Number, Parts, Path, Row, Steps, Whole,
+    guard::{Anywhere, Ready},
+    ops,
+  };
+
+  struct OpaqueBlob {
+    n: i64,
+  }
+
+  impl OpaqueBlob {
+    const N: Path<Self, i64> = Path::new(0);
+  }
+
+  impl Row for OpaqueBlob {
+    type Of = Self;
+
+    fn cell(&self, member: u16) -> Cell<'_> {
+      match member {
+        0 => Cell::Value(Number::int(self.n.into()).into()),
+        _ => Cell::Null,
+      }
+    }
+
+    fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+      None
+    }
+  }
+
+  impl Members for OpaqueBlob {
+    type Guarding = Anywhere;
+    const PARTS: Parts = Parts::new("OpaqueBlob", &[Self::N.named("n")], &[]);
+  }
+
+  impl Composite for OpaqueBlob {
+    type Ops = ops::Opaque;
+  }
+
+  struct ManualHouse {
+    id: i64,
+    blob: OpaqueBlob,
+  }
+
+  impl ManualHouse {
+    const ID: Path<Self, i64> = Path::new(0);
+    const BLOB: Path<Self, Whole<OpaqueBlob>> = Path::new(1);
+  }
+
+  impl Row for ManualHouse {
+    type Of = Self;
+
+    fn cell(&self, member: u16) -> Cell<'_> {
+      match member {
+        0 => Cell::Value(Number::int(self.id.into()).into()),
+        1 => Cell::Row(&self.blob),
+        _ => Cell::Null,
+      }
+    }
+
+    fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+      None
+    }
+  }
+
+  impl Members for ManualHouse {
+    type Guarding = Ready;
+    const PARTS: Parts = Parts::new(
+      "ManualHouse",
+      &[Self::ID.named("id"), Self::BLOB.named("blob")],
+      &[],
+    );
+  }
+
+  impl Entity for ManualHouse {
+    type Key = i64;
+    type KeyPaths = (Path<Self, i64>,);
+    const KEY: Self::KeyPaths = (Self::ID,);
+    const UNIQUE: &'static [&'static [Steps]] = &[&[Self::BLOB.steps()]];
+  }
+
+  const _: &'static Meta = Meta::of::<ManualHouse>();
+}
+
+#[cfg(case_handwritten_key_wrong_kind)]
+mod handwritten_key_wrong_kind {
+  use cribble::{Cell, Entity, Members, Meta, Number, Parts, Path, Row, guard::Ready};
+
+  struct MismatchedKey {
+    id: i64,
+  }
+
+  impl Row for MismatchedKey {
+    type Of = Self;
+
+    fn cell(&self, member: u16) -> Cell<'_> {
+      match member {
+        0 => Cell::Value(Number::int(self.id.into()).into()),
+        _ => Cell::Null,
+      }
+    }
+
+    fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+      None
+    }
+  }
+
+  impl Members for MismatchedKey {
+    type Guarding = Ready;
+    const PARTS: Parts = Parts::new(
+      "MismatchedKey",
+      &[Path::<Self, i64>::new(0).named("id")],
+      &[],
+    );
+  }
+
+  impl Entity for MismatchedKey {
+    type Key = String;
+    type KeyPaths = (Path<Self, String>,);
+    const KEY: Self::KeyPaths = (Path::<Self, String>::new(0),);
+  }
+
+  const _: &'static Meta = Meta::of::<MismatchedKey>();
+}
+
+#[cfg(case_duplicate_unique)]
+#[derive(cribble::Entity)]
+#[cribble(unguarded, unique(email), unique(email))] // dup
+struct DupUnique {
+  #[cribble(key)]
+  id: i64,
+  email: String,
+}
+
+#[cfg(case_model_field_type_mismatch)]
+mod model_field_mismatch {
+  struct Book {
+    id: String,
+  }
+
+  const _: () = {
+    impl ::cribble::Row for Book {
+      type Of = Book;
+
+      fn cell(&self, __member: u16) -> ::cribble::Cell<'_> {
+        match __member {
+          0 => ::cribble::layers::natural::<i64>(&self.id),
+          _ => ::cribble::Cell::Null,
+        }
+      }
+
+      fn each(
+        &self,
+        __member: u16,
+        __f: &mut dyn ::core::ops::FnMut(::cribble::Cell<'_>) -> bool,
+      ) -> ::core::option::Option<bool> {
+        match __member {
+          0 => ::cribble::layers::natural_each::<i64>(&self.id, __f),
+          _ => ::core::option::Option::None,
+        }
+      }
+    }
+  };
+}
+
+#[cfg(case_model_references_on_single_field)]
+mod model_references_single {
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct User {
+    #[cribble(key)]
+    id: i64,
+  }
+
+  struct Order {
+    id: i64,
+    owner_id: i64,
+  }
+
+  impl Order {
+    const OWNER_ID: ::cribble::PathTo<Order, i64> = ::cribble::Path::new(1);
+    const OWNERS: ::cribble::Link<Order, User, ::cribble::Many> =
+      ::cribble::layers::held(0, "owners", Self::OWNER_ID);
+  }
+}
+
+#[cfg(case_model_reference_on_list_field)]
+mod model_reference_list {
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct User {
+    #[cribble(key)]
+    id: i64,
+  }
+
+  struct Order {
+    id: i64,
+    owner_ids: Vec<i64>,
+  }
+
+  impl Order {
+    const OWNER_IDS: ::cribble::PathTo<Order, Vec<i64>> = ::cribble::Path::new(1);
+    const OWNER: ::cribble::Link<Order, User, ::cribble::One> =
+      ::cribble::layers::held(0, "owner", Self::OWNER_IDS);
+  }
+}
+
+#[test]
+fn self_in_const_args_array_lengths_fn_ptrs_and_unsized_allocator() {
+  use std::marker::PhantomData;
+
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  struct Digest<const N: usize>(#[cribble(bytes)] [u8; N]);
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded, fields)]
+  struct Packet
+  where
+    fn(&Self): Copy,
+  {
+    #[cribble(key)]
+    id: i64,
+    #[cribble(bytes)]
+    payload: [u8; Self::WIDTH],
+    digest: Digest<{ Self::WIDTH }>,
+  }
+
+  impl Packet {
+    const WIDTH: usize = 4;
+  }
+
+  let packet = Packet {
+    id: 1,
+    payload: [1, 2, 3, 4],
+    digest: Digest([5, 6, 7, 8]),
+  };
+  assert_eq!(check_row(&packet), Ok(()));
+  let _ = PacketFields::PAYLOAD;
+  let _ = PacketFields::DIGEST;
+
+  trait Accept<F> {}
+  impl<T, F> Accept<F> for T {}
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded, fields, allocator = A)]
+  struct GenericPacket<A: Allocator = Global>
+  where
+    fn(&Self): Copy,
+    A: Accept<fn(&A) -> &A>,
+  {
+    #[cribble(key)]
+    id: i64,
+    #[cribble(skip)]
+    alloc: PhantomData<A>,
+  }
+
+  let gpacket = GenericPacket::<Global> {
+    id: 2,
+    alloc: PhantomData,
+  };
+  assert_eq!(check_row(&gpacket), Ok(()));
+  let _ = GenericPacketFields::ID;
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded, allocator = A)]
+  struct UnsizedAllocRecord<A: Allocator + ?Sized = Global> {
+    #[cribble(key)]
+    id: i64,
+    #[cribble(skip)]
+    alloc: PhantomData<A>,
+  }
+
+  let rec = UnsizedAllocRecord::<Global> {
+    id: 7,
+    alloc: PhantomData,
+  };
+  assert_eq!(check_row(&rec), Ok(()));
+  let dyn_rec: UnsizedAllocRecord<dyn Allocator> = UnsizedAllocRecord {
+    id: 8,
+    alloc: PhantomData,
+  };
+  assert_eq!(check_row(&dyn_rec), Ok(()));
+
+  #[derive(cribble::Composite)]
+  #[cribble(allocator = A)]
+  struct UnsizedAllocPart<A: Allocator + ?Sized = Global>
+  where
+    fn(&Self): Copy,
+  {
+    x: i64,
+    #[cribble(skip)]
+    alloc: PhantomData<A>,
+  }
+
+  let part = UnsizedAllocPart::<Global> {
+    x: 3,
+    alloc: PhantomData,
+  };
+  assert_eq!(check_row(&part), Ok(()));
+  let dyn_part: UnsizedAllocPart<dyn Allocator> = UnsizedAllocPart {
+    x: 4,
+    alloc: PhantomData,
+  };
+  assert_eq!(check_row(&dyn_part), Ok(()));
+}
+
+#[cfg(case_entity_written_raw_name)]
+#[derive(cribble::Entity)]
+#[cribble(unguarded, name = "r#Issue")]
+struct RawNamedEntity {
+  #[cribble(key)]
+  id: i64,
+}
+
+#[cfg(case_entity_written_raw_was)]
+#[derive(cribble::Entity)]
+#[cribble(unguarded, was = "r#Ticket")]
+struct RawWasEntity {
+  #[cribble(key)]
+  id: i64,
+}
+
+#[cfg(case_composite_written_raw_name)]
+#[derive(cribble::Composite)]
+#[cribble(name = "r#Place")]
+struct RawNamedComposite {
+  x: i64,
+}
+
+#[cfg(case_composite_written_raw_was)]
+#[derive(cribble::Composite)]
+#[cribble(was = "r#Spot")]
+struct RawWasComposite {
+  x: i64,
+}
+
+#[cfg(case_member_written_raw_name)]
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+struct RawNamedMember {
+  #[cribble(key, name = "r#title")]
+  id: i64,
+}
+
+#[cfg(case_member_written_raw_was)]
+#[derive(cribble::Entity)]
+#[cribble(unguarded)]
+struct RawWasMember {
+  #[cribble(key)]
+  id: i64,
+  #[cribble(was = "r#old")]
+  title: String,
 }

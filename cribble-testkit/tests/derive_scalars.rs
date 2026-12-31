@@ -19,13 +19,26 @@
 //! case_an_order_over_none: E0080, "`ops` says one that the inside does not have", at "ops = ordered)] // over none"
 //! case_an_order_over_a_parameter: E0080, "`ops` says one that the inside does not have", at "ops = ordered)] // over a parameter"
 //! case_a_field_without_a_default: E0277, "Stamp: Default` is not satisfied", at "skip)] foreign::Stamp"
+//! case_earlier_name_collides_after_case_folding: "`open` and `OPEN` differ in case alone", at ""OPEN""
+//! case_text_ops_on_number: E0277, "these operators do not exist on the kind"
+//! case_bits_ops_on_text: E0277, "these operators do not exist on the kind"
+//! case_suffixed_name_literal: "this is written `name = "todo"`", at ""done"typo"
+//! case_suffixed_was_literal: "this is written `was = "open"`", at ""old"junk"
+//! case_enum_non_allocator: E0277, "Allocator", at "allocator = A)] // enum non-alloc"
+//! case_newtype_non_allocator: E0277, "Allocator", at "allocator = A)] // newtype non-alloc"
+//! case_enum_written_raw_name: "a name does not begin with `r#`", at ""r#State""
+//! case_enum_written_raw_was: "a name does not begin with `r#`", at ""r#Status""
+//! case_variant_written_raw_name: "a name does not begin with `r#`", at ""r#done""
+//! case_variant_written_raw_was: "a name does not begin with `r#`", at ""r#old""
 #![allow(unexpected_cfgs)]
 
 use cribble::{
-  BadValue, Blob, Borrows, EnumMeta, Holds, Length, Lift, LiftIn, Nanos, Number, OpSet, Path,
-  Scalar, Unstorable, ValueRef,
+  BadValue, Blob, Borrows, EnumMeta, FilterInput, Gate, Holds, Length, Lift, LiftIn, Nanos, Number,
+  OpSet, Path, Rejection, Request, Scalar, Settings, Unstorable, ValueRef,
   enums::{EnumValue, NO_NAME},
+  input::{Flags, Presence},
   kind, ops,
+  read::Reader,
 };
 use cribble_testkit::memory::Metered;
 use packvec::{Bytes, Utf8Bytes};
@@ -194,7 +207,7 @@ fn an_open_enum_keeps_what_it_does_not_know() {
   assert_eq!(low::<Part>(&Part::Other(9)), text(NO_NAME));
   assert_eq!(
     Part::storable(&Part::Other(9)),
-    Err(Unstorable::new("part", 9))
+    Err(Unstorable::no_name("part", 9))
   );
   assert_eq!(Part::storable(&Part::Todo), Ok(()));
   assert_eq!(
@@ -600,6 +613,332 @@ fn a_path_is_asked_with_the_values_of_the_type() {
     .and(Row::BYTES.borrowed().eq(&vec![1u8]));
 }
 
+#[test]
+fn catch_all_refuses_known_variant_names_and_numbers() {
+  #[derive(Clone, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(store = name)]
+  enum OpenName {
+    Done,
+    #[cribble(unknown)]
+    Other(String),
+  }
+
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(store = number)]
+  enum OpenNumber {
+    #[cribble(number = 7)]
+    High,
+    #[cribble(unknown)]
+    Other(u32),
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Task {
+    #[cribble(key)]
+    id: i64,
+    name_state: OpenName,
+    num_state: OpenNumber,
+  }
+
+  assert_eq!(
+    OpenName::storable(&OpenName::Other(String::from("done"))),
+    Err(Unstorable::known("OpenName", "done"))
+  );
+  // Open enums stored by name are case-sensitive, so different case is distinct.
+  assert_eq!(
+    OpenName::storable(&OpenName::Other(String::from("DONE"))),
+    Ok(())
+  );
+  assert_eq!(
+    OpenName::storable(&OpenName::Other(String::from("future"))),
+    Ok(())
+  );
+
+  assert_eq!(
+    OpenNumber::storable(&OpenNumber::Other(7)),
+    Err(Unstorable::known("OpenNumber", "high"))
+  );
+  assert_eq!(OpenNumber::storable(&OpenNumber::Other(99)), Ok(()));
+
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let err_name = gate
+    .check(
+      Request::<Task>::list().filter(Task::NAME_STATE.eq(OpenName::Other(String::from("done")))),
+    )
+    .unwrap_err();
+  assert!(matches!(
+    err_name,
+    Rejection::Unstorable(why) if why.why() == Unstorable::known("OpenName", "done")
+  ));
+  let err_num = gate
+    .check(Request::<Task>::list().filter(Task::NUM_STATE.eq(OpenNumber::Other(7))))
+    .unwrap_err();
+  assert!(matches!(
+    err_num,
+    Rejection::Unstorable(why) if why.why() == Unstorable::known("OpenNumber", "high")
+  ));
+}
+
+#[test]
+fn flags_refuse_undeclared_bits_and_accept_zero() {
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(flags(READ = 1, WRITE = 2))]
+  struct SignedFlags(i32);
+
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(flags(READ = 1))]
+  struct WideFlags(u128);
+
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(flags(READ = 1, WRITE = 2))]
+  struct SmallFlags(u8);
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Doc {
+    #[cribble(key)]
+    id: i64,
+    rights: Rights,
+  }
+
+  #[derive(Default)]
+  struct DocFilter {
+    rights: Presence<Flags<Rights>>,
+  }
+
+  impl FilterInput for DocFilter {
+    type Of = Doc;
+
+    fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Doc, A>) {
+      r.member(Doc::RIGHTS, &self.rights);
+    }
+  }
+
+  let undeclared = Rights(4);
+  assert_eq!(
+    Rights::storable(&undeclared),
+    Err(Unstorable::undeclared_bits("Rights"))
+  );
+  assert_eq!(Rights::lift(int(4)), Err(BadValue::Range));
+  assert_eq!(Rights::read(int(4)), Err(BadValue::Range));
+  assert_eq!(Rights::read(text("4")), Err(BadValue::Range));
+
+  // Zero and declared combinations pass everywhere.
+  assert_eq!(Rights::storable(&Rights(0)), Ok(()));
+  assert_eq!(Rights::lift(int(0)), Ok(Rights(0)));
+  assert_eq!(Rights::read(int(0)), Ok(Rights(0)));
+  assert_eq!(Rights::storable(&Rights(0x41)), Ok(()));
+  assert_eq!(Rights::lift(int(0x41)), Ok(Rights(0x41)));
+
+  // Signed negative, u8 octet, and u128 high bits are also checked without truncation.
+  assert_eq!(
+    SignedFlags::storable(&SignedFlags(-1)),
+    Err(Unstorable::undeclared_bits("SignedFlags"))
+  );
+  assert_eq!(SignedFlags::lift(int(-1)), Err(BadValue::Range));
+  assert_eq!(SignedFlags::storable(&SignedFlags(0)), Ok(()));
+  assert_eq!(
+    WideFlags::storable(&WideFlags(1u128 << 64)),
+    Err(Unstorable::undeclared_bits("WideFlags"))
+  );
+  assert_eq!(
+    WideFlags::lift(ValueRef::Number(Number::wide(&(1u128 << 64)))),
+    Err(BadValue::Range)
+  );
+  assert_eq!(
+    SmallFlags::storable(&SmallFlags(4)),
+    Err(Unstorable::undeclared_bits("SmallFlags"))
+  );
+  assert_eq!(SmallFlags::lift(int(4)), Err(BadValue::Range));
+  assert_eq!(SmallFlags::lift(int(0)), Ok(SmallFlags(0)));
+
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  for filter in [
+    Doc::RIGHTS.eq(undeclared),
+    Doc::RIGHTS.ne(undeclared),
+    Doc::RIGHTS.is_in([undeclared]),
+    Doc::RIGHTS.not_in([undeclared]),
+    Doc::RIGHTS.has_all(undeclared),
+  ] {
+    let err = gate
+      .check(Request::<Doc>::list().filter(filter))
+      .unwrap_err();
+    assert!(matches!(err, Rejection::UndeclaredBits(_)), "{err:?}");
+  }
+  let input_eq = DocFilter {
+    rights: Presence::Value(Flags::default().with_eq(undeclared)),
+  };
+  let err = gate.check(gate.read(&input_eq)).unwrap_err();
+  assert!(matches!(err, Rejection::UndeclaredBits(_)), "{err:?}");
+
+  // Zero works in filters and inputs alike.
+  assert!(
+    gate
+      .check(Request::<Doc>::list().filter(Doc::RIGHTS.eq(Rights(0))))
+      .is_ok()
+  );
+  let input_zero = DocFilter {
+    rights: Presence::Value(Flags::default().with_eq(Rights(0))),
+  };
+  assert!(gate.check(gate.read(&input_zero)).is_ok());
+}
+
+#[test]
+fn model_raw_variant_matches_derived_neutral_name() {
+  use cribble_codegen::scalar_enum;
+  use cribble_model::{EnumModel, EnumValue as ModelEnumValue, Options};
+  use proc_macro2::TokenStream;
+
+  let value = ModelEnumValue::new("r#type");
+  assert_eq!((value.name(), value.variant()), ("type", "r#type"));
+  let model = EnumModel::new("kind", "crate", vec![value]).with_rust("r#kind");
+  assert_eq!(
+    (model.name(), model.path()),
+    ("kind", String::from("crate::r#kind"))
+  );
+  let emitted = TokenStream::from(scalar_enum(&model, &Options::new()).unwrap()).to_string();
+  assert!(emitted.contains("\"type\""), "{emitted}");
+  assert!(!emitted.contains("\"r#type\""), "{emitted}");
+  assert!(emitted.contains("r#type"), "{emitted}");
+  assert!(emitted.contains("r#kind"), "{emitted}");
+}
+
+#[test]
+fn fn_ptr_bounds_const_self_and_unsized_allocator_work_in_scalar_derives() {
+  trait Accept<T> {}
+  impl<A: Allocator> Accept<fn(&A) -> &A> for i64 {}
+
+  #[derive(cribble::Scalar)]
+  #[cribble(allocator = A)]
+  struct FnPtrBound<T: Scalar<Value = T> + LiftIn<A> + Accept<fn(&A) -> &A>, A: Allocator = Global>(
+    T,
+    #[cribble(skip)] PhantomData<A>,
+  )
+  where
+    fn(&Self): Copy;
+
+  let v = FnPtrBound::<i64, &Metered>(5, PhantomData);
+  assert_eq!(
+    <FnPtrBound<i64, Global> as Borrows<FnPtrBound<i64, &Metered>>>::lower_borrowed(&v),
+    Number::int(5)
+  );
+
+  #[derive(cribble::Scalar)]
+  #[cribble(store = name, allocator = A)]
+  enum FnPtrEnum<A: Allocator = Global>
+  where
+    fn(&Self): Copy,
+  {
+    Ready,
+    #[cribble(unknown)]
+    Other(Utf8Bytes<A>),
+  }
+
+  let arena = Metered::granting(256);
+  let lifted = FnPtrEnum::<&Metered>::lift_in(text("ready"), &&arena).unwrap();
+  assert_eq!(
+    <FnPtrEnum<Global> as Borrows<FnPtrEnum<&Metered>>>::lower_borrowed(&lifted),
+    "ready"
+  );
+
+  #[derive(cribble::Scalar)]
+  #[cribble(allocator = A)]
+  struct UnsizedAllocNewtype<A: Allocator + ?Sized = Global>(i64, #[cribble(skip)] PhantomData<A>);
+
+  assert!(matches!(
+    UnsizedAllocNewtype::<Global>::lift(int(3)),
+    Ok(UnsizedAllocNewtype(3, _))
+  ));
+
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(ops = equal)]
+  struct FixedBytes(#[cribble(bytes)] [u8; Self::WIDTH]);
+
+  impl FixedBytes {
+    const WIDTH: usize = 4;
+  }
+
+  assert_eq!(
+    FixedBytes::lift(ValueRef::Bytes(&[1, 2, 3, 4])),
+    Ok(FixedBytes([1, 2, 3, 4]))
+  );
+}
+
+#[test]
+fn generic_newtype_narrowed_ops_self_bounds_raw_attr_and_assoc_alloc() {
+  // Generic newtype narrowing operators compiles without extra `OpsOn<T::Kind>` bounds.
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  #[cribble(ops = equal)]
+  struct GenericId<T: Scalar<Value = T, Ops = ops::Ordered>>(T);
+
+  assert!(ops_of::<GenericId<i64>>().eq());
+  assert!(!ops_of::<GenericId<i64>>().ord());
+  assert_eq!(GenericId::<i64>::lift(int(9)), Ok(GenericId(9)));
+
+  // `Self` in `where` clauses and parameter bounds works in enum and newtype derives.
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  enum SelfBoundedEnum
+  where
+    Self: 'static,
+  {
+    Ready,
+  }
+
+  assert_eq!(
+    SelfBoundedEnum::lift(text("ready")),
+    Ok(SelfBoundedEnum::Ready)
+  );
+
+  trait WrapSelf<T> {}
+  trait Marker {}
+  impl WrapSelf<SelfBoundedWrap<i64>> for i64 {}
+  impl Marker for SelfBoundedWrap<i64> {}
+
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  struct SelfBoundedWrap<T: Scalar<Value = T> + WrapSelf<Self>>(T)
+  where
+    Self: Marker;
+
+  assert_eq!(SelfBoundedWrap::<i64>::lift(int(4)), Ok(SelfBoundedWrap(4)));
+
+  // Allocator renaming preserves associated type names matching the allocator parameter.
+  trait Family {
+    type Alloc;
+  }
+
+  impl Family for Global {
+    type Alloc = Global;
+  }
+
+  impl<'a> Family for &'a Metered {
+    type Alloc = &'a Metered;
+  }
+
+  #[derive(cribble::Scalar)]
+  #[cribble(allocator = Alloc)]
+  struct Boxed<Alloc: Allocator + Family<Alloc = Alloc> = Global>(Utf8Bytes<Alloc>);
+
+  let arena = Metered::granting(1024);
+  let lifted = Boxed::<&Metered>::lift_in(text(LONG), &&arena).unwrap();
+  assert_eq!(
+    <Boxed<Global> as Borrows<Boxed<&Metered>>>::lower_borrowed(&lifted),
+    LONG
+  );
+
+  // Raw `#[r#cribble(...)]` attributes are parsed like `#[cribble(...)]`.
+  #[derive(Clone, Copy, Debug, PartialEq, cribble::Scalar)]
+  enum RawAttrState {
+    #[r#cribble(name = "finished")]
+    Done,
+  }
+
+  assert_eq!(RawAttrState::lower(&RawAttrState::Done), "finished");
+  assert_eq!(RawAttrState::ENUM.unwrap().values()[0].name(), "finished");
+}
+
 // ---- what must not compile
 
 #[cfg(case_a_value_without_a_number)]
@@ -707,4 +1046,78 @@ fn on_the_heap_alone(memory: &Metered) {
 #[cfg(case_an_operator_that_was_left_out)]
 fn left_out() {
   let _ = Row::TAG.lt(Id(PhantomData, 7));
+}
+
+#[cfg(case_earlier_name_collides_after_case_folding)]
+#[derive(cribble::Scalar)]
+enum CaseClash {
+  #[cribble(was = "OPEN")]
+  Pending,
+  Open,
+}
+
+#[cfg(case_text_ops_on_number)]
+fn text_ops_on_number() {
+  fn need<K: kind::Kind, O: ops::OpsOn<K>>() {}
+  need::<kind::Number, ops::Textual>();
+}
+
+#[cfg(case_bits_ops_on_text)]
+fn bits_ops_on_text() {
+  fn need<K: kind::Kind, O: ops::OpsOn<K>>() {}
+  need::<kind::Text, ops::Flags>();
+}
+
+#[cfg(case_suffixed_name_literal)]
+#[derive(cribble::Scalar)]
+enum SuffixedName {
+  #[cribble(name = "done"typo)]
+  Done,
+}
+
+#[cfg(case_suffixed_was_literal)]
+#[derive(cribble::Scalar)]
+enum SuffixedWas {
+  #[cribble(was = "old"junk)]
+  Done,
+}
+
+#[cfg(case_enum_non_allocator)]
+#[derive(cribble::Scalar)]
+#[cribble(allocator = A)] // enum non-alloc
+enum BadEnumAlloc<A = Global> {
+  Ready,
+}
+
+#[cfg(case_newtype_non_allocator)]
+#[derive(cribble::Scalar)]
+#[cribble(allocator = A)] // newtype non-alloc
+struct BadNewtypeAlloc<A = Global>(i64, #[cribble(skip)] PhantomData<A>);
+
+#[cfg(case_enum_written_raw_name)]
+#[derive(cribble::Scalar)]
+#[cribble(name = "r#State")]
+enum RawNamedEnum {
+  Ready,
+}
+
+#[cfg(case_enum_written_raw_was)]
+#[derive(cribble::Scalar)]
+#[cribble(was = "r#Status")]
+enum RawWasEnum {
+  Ready,
+}
+
+#[cfg(case_variant_written_raw_name)]
+#[derive(cribble::Scalar)]
+enum RawNamedVariant {
+  #[cribble(name = "r#done")]
+  Done,
+}
+
+#[cfg(case_variant_written_raw_was)]
+#[derive(cribble::Scalar)]
+enum RawWasVariant {
+  #[cribble(was = "r#old")]
+  Done,
 }

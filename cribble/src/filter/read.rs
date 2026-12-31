@@ -91,6 +91,11 @@ pub trait FilterInput {
 
   /// Hands over each field, beside the member that it is about.
   fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Self::Of, A>);
+
+  /// Whether this filter is absent and says nothing at all.
+  fn is_absent(&self) -> bool {
+    false
+  }
 }
 
 /// Two filters that name each other need a box somewhere, and it may stand on either side.
@@ -99,6 +104,10 @@ impl<F: FilterInput, B: Allocator> FilterInput for Box<F, B> {
 
   fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, F::Of, A>) {
     F::read(self, r)
+  }
+
+  fn is_absent(&self) -> bool {
+    F::is_absent(self)
   }
 }
 
@@ -111,6 +120,14 @@ impl<F: FilterInput> FilterInput for Presence<F> {
       Self::Absent => {}
       Self::Null => r.null(None),
       Self::Value(filter) => filter.read(r),
+    }
+  }
+
+  fn is_absent(&self) -> bool {
+    match self {
+      Self::Absent => true,
+      Self::Null => false,
+      Self::Value(filter) => filter.is_absent(),
     }
   }
 }
@@ -145,6 +162,11 @@ impl<F: FilterInput> FilterInput for Presence<F> {
 pub trait Operators<'t, At> {
   /// Hands over each operator.
   fn read<A: Allocator + Clone>(&'t self, r: &mut Reader<'_, At, A>);
+
+  /// Whether this input is absent and says nothing at all.
+  fn is_absent(&self) -> bool {
+    false
+  }
 }
 
 /// A composite has a filter of its own, which is read as if its members were those of the row.
@@ -156,6 +178,10 @@ where
 {
   fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Path<R, Whole<C>, N>, A>) {
     r.open_members(|r| FilterInput::read(self, r));
+  }
+
+  fn is_absent(&self) -> bool {
+    F::is_absent(self)
   }
 }
 
@@ -587,7 +613,13 @@ impl<E: Members, A: Allocator + Clone> Reader<'_, E, A> {
   pub fn and(&mut self, of: &Presence<Vec<impl FilterInput<Of = E>, impl Allocator>>) {
     if let Some(of) = self.there(of, Ask::And) {
       let mut all = self.open_and();
-      let _ = of.iter().try_for_each(|f| all.entry(|r| f.read(r)));
+      let _ = of.iter().try_for_each(|f| {
+        if f.is_absent() {
+          all.reading.absent()
+        } else {
+          all.entry(|r| f.read(r))
+        }
+      });
     }
   }
 
@@ -597,17 +629,26 @@ impl<E: Members, A: Allocator + Clone> Reader<'_, E, A> {
       let (on, reading) = (self.on, &mut *self.reading);
       reading.go(|r| r.deeper());
       let mut any = reading.or();
-      let _ = of
-        .iter()
-        .try_for_each(|f| reading.either(&mut any, on, |r: &mut Reader<'_, E, A>| f.read(r)));
+      let _ = of.iter().try_for_each(|f| {
+        if f.is_absent() {
+          reading.skip(&mut any)
+        } else {
+          reading.either(&mut any, on, |r: &mut Reader<'_, E, A>| f.read(r))
+        }
+      });
       reading.go(|r| r.end_or(any))
     }
   }
 
-  /// This filter does not hold. An empty one is every row, and so this is none.
+  /// This filter does not hold. An empty one is every row, and so this is none; an absent one is no
+  /// condition.
   pub fn not(&mut self, of: &Presence<impl FilterInput<Of = E>>) {
     if let Some(of) = self.there(of, Ask::Not) {
-      self.open_not(|r| of.read(r));
+      if of.is_absent() {
+        self.reading.absent();
+      } else {
+        self.open_not(|r| of.read(r));
+      }
     }
   }
 
@@ -955,6 +996,13 @@ macro_rules! stretches {
           return;
         };
         let (Presence::Value(start), Presence::Value(end)) = (v.start(), v.end()) else {
+          for end in [v.start(), v.end()] {
+            if let Presence::Value(end) = end {
+              self
+                .reading
+                .go(|r| r.value::<Borrowed<'t, C::Point, T>>(&end));
+            }
+          }
           let missing = if v.start().is_value() { Ask::End } else { Ask::Start };
           return self.null(Some(missing));
         };
@@ -1096,21 +1144,33 @@ macro_rules! many {
       /// One of them meets that condition.
       pub fn any$(<$t>)?(&mut self, of: &$($t)? Presence<impl $input<$($by)+>) {
         if let Some(of) = self.there(of, Ask::Any) {
-          self.open_any(|r| of.read(r));
+          if of.is_absent() {
+            self.reading.absent();
+          } else {
+            self.open_any(|r| of.read(r));
+          }
         }
       }
 
       /// Each of them meets it. It holds where there is none.
       pub fn all$(<$t>)?(&mut self, of: &$($t)? Presence<impl $input<$($by)+>) {
         if let Some(of) = self.there(of, Ask::All) {
-          self.open_all(|r| of.read(r));
+          if of.is_absent() {
+            self.reading.absent();
+          } else {
+            self.open_all(|r| of.read(r));
+          }
         }
       }
 
       /// None of them meets it.
       pub fn none$(<$t>)?(&mut self, of: &$($t)? Presence<impl $input<$($by)+>) {
         if let Some(of) = self.there(of, Ask::None) {
-          self.open_none(|r| of.read(r));
+          if of.is_absent() {
+            self.reading.absent();
+          } else {
+            self.open_none(|r| of.read(r));
+          }
         }
       }
 
@@ -1176,7 +1236,11 @@ impl<R, T: Members, A: Allocator + Clone> Reader<'_, Link<R, T, One>, A> {
   /// It is there, and meets that condition.
   pub fn is(&mut self, of: &Presence<impl FilterInput<Of = T>>) {
     if let Some(of) = self.there(of, Ask::Is) {
-      self.open_is(|r| of.read(r));
+      if of.is_absent() {
+        self.reading.absent();
+      } else {
+        self.open_is(|r| of.read(r));
+      }
     }
   }
 

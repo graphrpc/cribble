@@ -1,9 +1,10 @@
 //! The words that a type of any sort may have.
 use crate::{
   attribute::{ended, one_of, value},
-  head::Head,
+  head::{Head, replace_self},
 };
 use cribble_model::{AllocatorParam, Ops};
+use proc_macro2::Span;
 use quote::ToTokens;
 use syn::{DeriveInput, Error, Ident, Path, Result, Type, meta::ParseNestedMeta, parse_quote};
 
@@ -22,6 +23,8 @@ pub(crate) struct Shared {
   pub(crate) ops: Option<Ops>,
   /// The parameter that names the type's memory, and its default.
   pub(crate) allocator: Option<(Ident, Type)>,
+  /// Where the word `allocator` stood.
+  pub(crate) allocator_at: Option<Span>,
 }
 
 impl Shared {
@@ -30,6 +33,7 @@ impl Shared {
       cribble: parse_quote!(::cribble),
       ops: None,
       allocator: None,
+      allocator_at: None,
     }
   }
 
@@ -54,7 +58,10 @@ impl Shared {
         let written = "`ops = equal`; the others are `opaque`, `ordered` and `textual`";
         self.ops = Some(one_of(meta, written, OPERATORS)?);
       }
-      "allocator" => self.allocator = Some(allocator(input, meta)?),
+      "allocator" => {
+        self.allocator = Some(allocator(input, meta)?);
+        self.allocator_at = meta.path.get_ident().map(Ident::span);
+      }
       _ => {}
     }
     Ok(())
@@ -69,10 +76,16 @@ impl Shared {
 
   /// The type that the items are written for.
   pub(crate) fn head(&self, input: &DeriveInput) -> Head {
+    let mut generics = input.generics.clone();
+    let ident = &input.ident;
+    let (_, args, _) = input.generics.split_for_impl();
+    let own: Type = parse_quote!(#ident #args);
+    replace_self(&mut generics, &own);
     Head {
       path: input.ident.clone().into(),
-      generics: input.generics.clone(),
+      generics,
       allocator: self.allocator.clone(),
+      allocator_at: self.allocator_at,
     }
   }
 }

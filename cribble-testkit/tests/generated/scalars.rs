@@ -65,6 +65,20 @@ const _: () = {
         }
       }
     }
+    fn storable(__value: &Self) -> ::core::result::Result<(), ::cribble::Unstorable> {
+      match __value {
+        Self::Other(__held) => {
+          let __number = <u32 as ::cribble::enums::UnknownNumber>::number(__held);
+          match __NAMES.lift(::cribble::ValueRef::Number(::cribble::Number::int(__number as i128))) {
+            ::core::result::Result::Ok(::cribble::enums::Meant::Value(__i)) => {
+              ::core::result::Result::Err(::cribble::Unstorable::known("Level", __NAMES.values() [__i].name(),))
+            }
+            _ => ::core::result::Result::Ok(()),
+          }
+        }
+        _ => ::core::result::Result::Ok(()),
+      }
+    }
   }
   fn __made<__A>(__meant: ::cribble::enums::Meant<'_>, __alloc: &__A,) -> ::core::result::Result<crate::rows::Level, ::cribble::BadValue> {
     match __meant {
@@ -98,6 +112,11 @@ const _: () = {
 };
 #[allow(deprecated)]
 const _: () = {
+  #[allow(dead_code, deprecated)]
+  fn __allocator<A: ::core::alloc::Allocator>() {
+    fn __is<__T: ::core::alloc::Allocator +? ::core::marker::Sized>() {}
+    __is::<A>();
+  }
   const __NAMES: &::cribble::EnumMeta = {
     #[allow(dead_code)]
     type A = ::std::alloc::Global;
@@ -122,9 +141,16 @@ const _: () = {
     fn storable(__value: &Self) -> ::core::result::Result<(), ::cribble::Unstorable> {
       match __value {
         Self::Other(__held) => match<::packvec::Utf8Bytes<A> as ::cribble::enums::Unknown>::held(__held) {
-          ::cribble::enums::Held::Name(_) => ::core::result::Result::Ok(()),
+          ::cribble::enums::Held::Name(__held) => {
+            match __NAMES.read(::cribble::ValueRef::Text(__held)) {
+              ::core::result::Result::Ok(::cribble::enums::Meant::Value(__i)) => {
+                ::core::result::Result::Err(::cribble::Unstorable::known("Sort", __NAMES.values() [__i].name(),))
+              }
+              _ => ::core::result::Result::Ok(()),
+            }
+          }
           ::cribble::enums::Held::Number(__number) => {
-            ::core::result::Result::Err(::cribble::Unstorable::new("Sort", __number))
+            ::core::result::Result::Err(::cribble::Unstorable::no_name("Sort", __number))
           }
         },
         _ => ::core::result::Result::Ok(()),
@@ -182,10 +208,10 @@ impl ::cribble::Scalar for crate::rows::UserId {
 #[allow(deprecated)]
 impl<__A> ::cribble::LiftIn<__A> for crate::rows::UserId where i64: ::cribble::LiftIn<__A, Value = i64> {
   fn lift_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
-    ::core::result::Result::Ok(Self { 0: <i64 as ::cribble::LiftIn<__A>>::lift_in(__v, __alloc)?, })
+    ::core::result::Result::Ok(Self(<i64 as ::cribble::LiftIn<__A>>::lift_in(__v, __alloc)?))
   }
   fn read_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
-    ::core::result::Result::Ok(Self { 0: <i64 as ::cribble::LiftIn<__A>>::read_in(__v, __alloc)?, })
+    ::core::result::Result::Ok(Self(<i64 as ::cribble::LiftIn<__A>>::read_in(__v, __alloc)?))
   }
 }
 #[automatically_derived]
@@ -234,6 +260,13 @@ impl ::cribble::Borrows<crate::rows::Digest> for crate::rows::Digest {
     <crate::rows::Digest as ::cribble::Scalar>::storable(__v)
   }
 }
+const _: () = {
+  #[allow(dead_code, deprecated)]
+  fn __allocator<A: ::core::alloc::Allocator>() {
+    fn __is<__T: ::core::alloc::Allocator +? ::core::marker::Sized>() {}
+    __is::<A>();
+  }
+};
 #[automatically_derived]
 #[allow(deprecated)]
 impl<A: ::core::alloc::Allocator> ::cribble::Scalar for crate::rows::Nick<A> {
@@ -254,10 +287,10 @@ impl<A: ::core::alloc::Allocator> ::cribble::Scalar for crate::rows::Nick<A> {
 #[allow(deprecated)]
 impl<A: ::core::alloc::Allocator + ::core::clone::Clone> ::cribble::LiftIn<A> for crate::rows::Nick<A> {
   fn lift_in(__v: ::cribble::ValueRef<'_>, __alloc: &A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
-    ::core::result::Result::Ok(Self { 0: <::packvec::Utf8Bytes<A> as ::cribble::LiftIn<A>>::lift_in(__v, __alloc)?, })
+    ::core::result::Result::Ok(Self(<::packvec::Utf8Bytes<A> as ::cribble::LiftIn<A>>::lift_in(__v, __alloc)?))
   }
   fn read_in(__v: ::cribble::ValueRef<'_>, __alloc: &A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
-    ::core::result::Result::Ok(Self { 0: <::packvec::Utf8Bytes<A> as ::cribble::LiftIn<A>>::read_in(__v, __alloc)?, })
+    ::core::result::Result::Ok(Self(<::packvec::Utf8Bytes<A> as ::cribble::LiftIn<A>>::read_in(__v, __alloc)?))
   }
 }
 #[automatically_derived]
@@ -283,13 +316,9 @@ impl<A: ::core::alloc::Allocator, __V:? ::core::marker::Sized> ::cribble::Borrow
 #[allow(dead_code, deprecated)]
 impl crate::rows::Rights {
   #[doc = "The flag `READ`, `0x1`."]
-  pub const READ: Self = Self {
-    0: 1
-  };
+  pub const READ: Self = Self(1);
   #[doc = "The flag `ADMIN`, `0x40`."]
-  pub const ADMIN: Self = Self {
-    0: 64
-  };
+  pub const ADMIN: Self = Self(64);
 }
 #[automatically_derived]
 #[allow(deprecated)]
@@ -304,17 +333,43 @@ impl ::cribble::Scalar for crate::rows::Rights {
     <u32 as ::cribble::Scalar>::lower(&__value.0)
   }
   fn storable(__value: &Self) -> ::core::result::Result<(), ::cribble::Unstorable> {
-    <u32 as ::cribble::Scalar>::storable(&__value.0)
+    <u32 as ::cribble::Scalar>::storable(&__value.0)?;
+    if match ::core::convert::Into::<::cribble::ValueRef<'_>>::into(<u32 as ::cribble::Scalar>::lower(&__value.0)) {
+      ::cribble::ValueRef::Number(__n) => __n.integer().and_then(| __bits |<u64 as ::core::convert::TryFrom<i128>>::try_from(__bits).ok()).is_some_and(| __bits | __bits &18446744073709551550u64 == 0),
+      _ => false,
+    }
+     {
+      ::core::result::Result::Ok(())
+    }
+    else {
+      ::core::result::Result::Err(::cribble::Unstorable::undeclared_bits("Rights"))
+    }
   }
 }
 #[automatically_derived]
 #[allow(deprecated)]
 impl<__A> ::cribble::LiftIn<__A> for crate::rows::Rights where u32: ::cribble::LiftIn<__A, Value = u32> {
   fn lift_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
-    ::core::result::Result::Ok(Self { 0: <u32 as ::cribble::LiftIn<__A>>::lift_in(__v, __alloc)?, })
+    let __raw = <u32 as ::cribble::LiftIn<__A>>::lift_in(__v, __alloc)?;
+    if ! match ::core::convert::Into::<::cribble::ValueRef<'_>>::into(<u32 as ::cribble::Scalar>::lower(&__raw)) {
+      ::cribble::ValueRef::Number(__n) => __n.integer().and_then(| __bits |<u64 as ::core::convert::TryFrom<i128>>::try_from(__bits).ok()).is_some_and(| __bits | __bits &18446744073709551550u64 == 0),
+      _ => false,
+    }
+     {
+      return ::core::result::Result::Err(::cribble::BadValue::Range);
+    }
+    ::core::result::Result::Ok(Self(__raw))
   }
   fn read_in(__v: ::cribble::ValueRef<'_>, __alloc: &__A,) -> ::core::result::Result<Self, ::cribble::BadValue> {
-    ::core::result::Result::Ok(Self { 0: <u32 as ::cribble::LiftIn<__A>>::read_in(__v, __alloc)?, })
+    let __raw = <u32 as ::cribble::LiftIn<__A>>::read_in(__v, __alloc)?;
+    if ! match ::core::convert::Into::<::cribble::ValueRef<'_>>::into(<u32 as ::cribble::Scalar>::lower(&__raw)) {
+      ::cribble::ValueRef::Number(__n) => __n.integer().and_then(| __bits |<u64 as ::core::convert::TryFrom<i128>>::try_from(__bits).ok()).is_some_and(| __bits | __bits &18446744073709551550u64 == 0),
+      _ => false,
+    }
+     {
+      return ::core::result::Result::Err(::cribble::BadValue::Range);
+    }
+    ::core::result::Result::Ok(Self(__raw))
   }
 }
 #[automatically_derived]

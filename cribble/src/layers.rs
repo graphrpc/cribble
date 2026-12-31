@@ -243,9 +243,21 @@ fields! {
     <F::Packed as Packed>::Shape<Self, F::Shape>,
     <F::Packed as Packed>::How<F::How>,
     where [F::Shape: NoCollection, <F::Packed as Packed>::Shape<Self, F::Shape>: Shape];
+  #[allow(
+    clippy::disallowed_types,
+    reason = "describes a caller-owned set without allocating"
+  )]
   [F: Field] BTreeSet<F> => Set<F::Shape>, In<F::How>, where [F::Shape: NoCollection];
+  #[allow(
+    clippy::disallowed_types,
+    reason = "describes a caller-owned pointer without allocating"
+  )]
   [F: Field + ?Sized] Rc<F> => F::Shape, Through<F::How>;
   #[cfg(target_has_atomic = "ptr")]
+  #[allow(
+    clippy::disallowed_types,
+    reason = "describes a caller-owned pointer without allocating"
+  )]
   [F: Field + ?Sized] std::sync::Arc<F> => F::Shape, Through<F::How>;
   [] str => String, Run;
   [A: Allocator] Box<str, A> => String, Through<Run>;
@@ -253,6 +265,10 @@ fields! {
 
 #[cfg(feature = "std")]
 fields! {
+  #[allow(
+    clippy::disallowed_types,
+    reason = "describes a caller-owned set without allocating"
+  )]
   [F: Field, S] std::collections::HashSet<F, S> => Set<F::Shape>, In<F::How>,
     where [F::Shape: NoCollection];
 }

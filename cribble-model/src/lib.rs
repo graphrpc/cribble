@@ -36,8 +36,8 @@ pub use {
     BitsError, DerivedError, EmptyError, EmptyUniqueError, FlagsError, FoldedError, GuardWordError,
     KeyPartsError, KeySizeError, LayerError, MisplacedError, ModelError, NameError, NestedError,
     NoFilterError, NoMemberError, NoNumberError, NoValueError, NullKeyError, OneFieldError,
-    OperatorsError, PairsError, RepeatedError, SameConstantError, SameNumberError, SkippedError,
-    SortPathError, TwiceError, UnstoredError,
+    OperatorsError, PairsError, RepeatedError, SameConstantError, SameNumberError, SameUniqueError,
+    SkippedError, SortPathError, TwiceError, UnstoredError,
   },
   model::{
     Access, AllocatorParam, AskedAs, BackTie, CatchAll, CompositeShape, Definition, EnumModel,

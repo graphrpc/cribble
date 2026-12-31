@@ -6,7 +6,8 @@ use crate::{
     DerivedError, EmptyError, EmptyUniqueError, FoldedError, GuardWordError, KeyPartsError,
     KeySizeError, MisplacedError, NameError, NestedError, NoMemberError, NoNumberError,
     NoValueError, NullKeyError, OneFieldError, OperatorsError, PairsError, RepeatedError,
-    SameConstantError, SameNumberError, SkippedError, SortPathError, TwiceError, UnstoredError,
+    SameConstantError, SameNumberError, SameUniqueError, SkippedError, SortPathError, TwiceError,
+    UnstoredError,
   },
   is_name, snake,
 };
@@ -542,7 +543,7 @@ impl Model {
       .chain(names())
       .chain(earlier())
       .chain(others)
-      .find(|n| !is_name(n))
+      .find(|n| bad_name(n))
     {
       return Err(ModelError::Name(NameError::new(definition(), name.clone())));
     }
@@ -599,12 +600,19 @@ impl Model {
         part.clone(),
       )));
     }
+    let mut uniques = BTreeSet::new();
     for unique in &self.unique {
       if unique.is_empty() {
         return Err(ModelError::EmptyUnique(EmptyUniqueError::new(definition())));
       }
       unique.iter().try_for_each(member)?;
       once("unique", unique)?;
+      if !uniques.insert(unique) {
+        return Err(ModelError::SameUnique(SameUniqueError::new(
+          definition(),
+          unique.clone(),
+        )));
+      }
     }
     if let Some((start, end)) = &self.range {
       [start, end].into_iter().try_for_each(member)?;
@@ -689,6 +697,14 @@ fn composite(shape: &Shape) -> Option<&String> {
   }
 }
 
+pub(crate) fn unraw(name: &str) -> &str {
+  name.strip_prefix("r#").unwrap_or(name)
+}
+
+pub(crate) fn bad_name(name: &str) -> bool {
+  !is_name(name) || name.starts_with("r#")
+}
+
 pub(crate) fn repeated<'a, T: Ord>(mut all: impl Iterator<Item = &'a T>) -> Option<&'a T> {
   let mut seen = BTreeSet::new();
   all.find(|x| !seen.insert(*x))
@@ -716,7 +732,7 @@ impl EnumValue {
   pub fn new(variant: impl Into<String>) -> Self {
     let variant = variant.into();
     Self {
-      name: snake(&variant),
+      name: snake(unraw(&variant)),
       variant,
       was: vec![],
       number: None,
@@ -806,7 +822,7 @@ impl EnumModel {
     let names = || self.values.iter().map(|v| &v.name);
     let earlier = || self.values.iter().flat_map(|v| &v.was);
     let own = || core::iter::once(&self.name).chain(&self.was);
-    if let Some(name) = own().chain(names()).chain(earlier()).find(|n| !is_name(n)) {
+    if let Some(name) = own().chain(names()).chain(earlier()).find(|n| bad_name(n)) {
       return Err(ModelError::Name(NameError::new(definition(), name.clone())));
     }
     let variants = || {
@@ -829,7 +845,7 @@ impl EnumModel {
     // where an input may write a name in any case
     if !open || self.store == Some(Store::Number) {
       let mut seen = BTreeMap::new();
-      for name in names() {
+      for name in names().chain(earlier()) {
         if let Some(first) = seen.insert(name.to_ascii_lowercase(), name) {
           return Err(ModelError::Folded(FoldedError::new(
             definition(),

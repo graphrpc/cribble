@@ -81,11 +81,35 @@ fn an_operator_exists_or_not_for_the_program_as_for_the_compiler() {
         set::<kind::$k, ops::Opaque>(),
         set::<kind::$k, ops::Equal>(),
         set::<kind::$k, ops::Ordered>(),
+        set::<kind::$k, ops::Ops<false, true, false, false, false>>(),
       ];
-      assert_eq!(sets.map(|s| (s[0], s[1])), [(false, false), (true, false), (true, true)]);
+      assert_eq!(
+        sets,
+        [
+          [false, false, false, false, false],
+          [true, false, false, false, false],
+          [true, true, false, false, false],
+          [false, true, false, false, false],
+        ]
+      );
     )* };
   }
   every!(Bool Number Octet Float Text Bytes Time);
+
+  fn generic_base<K: Kind>() -> [[bool; 5]; 3] {
+    [
+      set::<K, ops::Opaque>(),
+      set::<K, ops::Equal>(),
+      set::<K, ops::Ordered>(),
+    ]
+  }
+  assert_eq!(generic_base::<kind::Bool>(), generic_base::<kind::Text>());
+  assert_eq!(generic_base::<kind::Number>(), generic_base::<kind::Time>());
+  assert_eq!(generic_base::<kind::Octet>(), generic_base::<kind::Bytes>());
+  assert_eq!(
+    generic_base::<kind::Float>(),
+    generic_base::<kind::Number>()
+  );
   fn has<O: ops::HasEq + ops::HasOrd + ops::HasText + ops::HasRegex>() {}
   has::<Pattern>();
   fn bits<O: ops::HasEq + ops::HasBits>() {}

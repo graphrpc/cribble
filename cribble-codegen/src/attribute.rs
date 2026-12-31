@@ -96,7 +96,10 @@ impl Place {
     mut take: impl FnMut(&str, &ParseNestedMeta<'_>) -> Result<()>,
   ) -> Result<Said> {
     let mut said = BTreeMap::new();
-    for attribute in attributes.iter().filter(|a| a.path().is_ident("cribble")) {
+    for attribute in attributes
+      .iter()
+      .filter(|a| a.path().get_ident().is_some_and(|w| w.unraw() == "cribble"))
+    {
       if !matches!(attribute.meta, Meta::List(_)) {
         return Err(Error::new_spanned(
           &attribute.meta,
@@ -183,7 +186,14 @@ pub(crate) fn entries(
 
 /// A name, `name = "todo"`.
 pub(crate) fn text(meta: &ParseNestedMeta<'_>, written: &str) -> Result<LitStr> {
-  value(meta, written)
+  let lit: LitStr = value(meta, written)?;
+  if !lit.suffix().is_empty() {
+    return Err(Error::new(
+      lit.span(),
+      format!("this is written `{written}`"),
+    ));
+  }
+  Ok(lit)
 }
 
 /// One word of a few, `store = name`.

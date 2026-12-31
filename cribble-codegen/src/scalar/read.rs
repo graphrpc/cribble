@@ -2,6 +2,7 @@
 use super::{EnumParts, NewtypeParts, write_enum, write_newtype};
 use crate::{
   attribute::{EARLIER, Errors, Place, Said, earlier, entries, number, one_of, text, value},
+  head::replace_in_type,
   shared::Shared,
 };
 use cribble_model::{
@@ -197,7 +198,7 @@ fn read_variant(variant: &syn::Variant) -> Result<Variant> {
     ));
   }
   let earlier = was.iter().map(LitStr::value).collect();
-  let mut value = EnumValue::new(variant.ident.unraw().to_string()).with_was(earlier);
+  let mut value = EnumValue::new(variant.ident.to_string()).with_was(earlier);
   if let Some(name) = &name {
     value = value.with_name(name.value());
   }
@@ -247,7 +248,13 @@ fn wrong(
       let first = model.values().iter().position(|v| v.number().is_some());
       (first.map(|i| spots[i].number), None)
     }
-    ModelError::Folded(e) => (named(e.second()).map(|s| s.name), Some(another.to_owned())),
+    ModelError::Folded(e) => match named(e.second()) {
+      Some(s) => (Some(s.name), Some(another.to_owned())),
+      None => (
+        was().rfind(|w| w.value() == e.second()).map(LitStr::span),
+        Some(EARLIER.to_owned()),
+      ),
+    },
     ModelError::SameNumber(e) => {
       let spot = last(&|v| v.number() == Some(e.number()));
       (spot.map(|s| s.number), None)
@@ -320,17 +327,24 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     errors.keep(said.none_of(&["borrows", "ops"], over));
   }
   errors.tell()?;
-  let Some((member, ty, codec)) = inside else {
+  let Some((member, mut ty, mut codec)) = inside else {
     return Err(Error::new_spanned(
       &input.ident,
       "a scalar holds one value: this is written over its type, `struct UserId(i64)`",
     ));
   };
+  let head = shared.head(input);
+  let ident = &input.ident;
+  let (_, args, _) = input.generics.split_for_impl();
+  let own: Type = syn::parse_quote!(#ident #args);
+  replace_in_type(&mut ty, "Self", &own);
+  if let Some((Some(of), _)) = &mut codec {
+    replace_in_type(of, "Self", &own);
+  }
   let speaks = match &codec {
-    Some((codec, _)) => codec.as_ref(),
+    Some((codec, _)) => codec.as_deref(),
     None => Some(&ty),
   };
-  let head = shared.head(input);
   let open = speaks.is_some_and(|ty| head.is_open(ty));
   if let Some(at) = word("borrows").filter(|_| open && shared.allocator.is_some()) {
     return Err(Error::new(
@@ -359,13 +373,13 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     .with_flags(flags.iter().map(|f| f.1.clone()).collect())
     .with_skipped(skipped.iter().map(|s| written(&s.0)).collect());
   let codec = match codec {
-    Some((codec, _)) => {
-      let words = match &codec {
-        Some(codec) => Words::As(codec.to_token_stream().to_string()),
-        None => Words::Bytes,
-      };
-      model = model.with_words(words);
-      codec
+    Some((Some(codec), _)) => {
+      model = model.with_words(Words::As(codec.to_token_stream().to_string()));
+      Some(*codec)
+    }
+    Some((None, _)) => {
+      model = model.with_words(Words::Bytes);
+      None
     }
     None => None,
   };
@@ -378,6 +392,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
   model.check().map_err(|why| {
     let flag = |name: &str| flags.iter().rfind(|f| f.1.name() == name);
     let at = match &why {
+      ModelError::Name(e) => flag(e.name()).map(|f| f.0.span()),
       ModelError::Twice(e) => flag(e.name()).map(|f| f.0.span()),
       ModelError::Bits(e) => flag(e.flag()).map(|f| f.2),
       _ => None,
@@ -415,7 +430,7 @@ fn read_flags(meta: &ParseNestedMeta<'_>) -> Result<Vec<(Ident, Flag, Span)>> {
 
 enum Field {
   /// The value, with its word and where that stands: `as = Path` or, without a path, `bytes`.
-  Value(Option<(Option<Type>, Span)>),
+  Value(Option<(Option<Box<Type>>, Span)>),
   /// Left out, and where that is said.
   Skipped(Span),
 }
@@ -437,7 +452,7 @@ fn read_field(field: &syn::Field) -> Result<Field> {
       at,
       "one word says how a value is read: `as = ..` or `bytes`",
     )),
-    (Some(codec), Some(at), _) => Ok(Field::Value(Some((Some(codec), at)))),
+    (Some(codec), Some(at), _) => Ok(Field::Value(Some((Some(Box::new(codec)), at)))),
     (_, _, Some(at)) => Ok(Field::Value(Some((None, at)))),
     _ => Ok(Field::Value(None)),
   }

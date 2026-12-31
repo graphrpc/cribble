@@ -114,8 +114,16 @@ pointers! {
   #[cfg(any(feature = "std", feature = "alloc"))]
   [T: Octets + ?Sized, A: Allocator] Box<T, A>;
   #[cfg(any(feature = "std", feature = "alloc"))]
+  #[allow(
+    clippy::disallowed_types,
+    reason = "borrows through a caller-owned pointer without allocating"
+  )]
   [T: Octets + ?Sized] Rc<T>;
   #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+  #[allow(
+    clippy::disallowed_types,
+    reason = "borrows through a caller-owned pointer without allocating"
+  )]
   [T: Octets + ?Sized] std::sync::Arc<T>;
 }
 

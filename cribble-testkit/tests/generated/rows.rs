@@ -14,15 +14,15 @@ const _: () = {
     type Of = crate::rows::Project;
     fn cell(&self, __member: u16) -> ::cribble::Cell<'_> {
       match __member {
-        0 => ::cribble::layers::natural(&self.id),
-        1 => ::cribble::layers::natural(&self.name),
+        0 => ::cribble::layers::natural::<i64>(&self.id),
+        1 => ::cribble::layers::natural::<::std::string::String>(&self.name),
         _ => ::cribble::Cell::Null,
       }
     }
     fn each(&self, __member: u16, __f: &mut dyn ::core::ops::FnMut(::cribble::Cell<'_>) -> bool,) -> ::core::option::Option<bool> {
       match __member {
-        0 => ::cribble::layers::natural_each(&self.id, __f),
-        1 => ::cribble::layers::natural_each(&self.name, __f),
+        0 => ::cribble::layers::natural_each::<i64>(&self.id, __f),
+        1 => ::cribble::layers::natural_each::<::std::string::String>(&self.name, __f),
         _ => ::core::option::Option::None,
       }
     }
@@ -61,11 +61,11 @@ const _: () = {
     #[doc = "The path to `stay`."]
     pub const STAY: ::cribble::PathTo<crate::rows::Issue, crate::rows::Stay> = ::cribble::Path::new(5);
     #[doc = "Where it is worked on.\n\nThe relation `project`, to `crate::rows::Project`."]
-    pub const PROJECT: ::cribble::LinkBy<crate::rows::Issue, crate::rows::Project, i64> = ::cribble::layers::held(0, "project", IssueFields::PROJECT_ID);
+    pub const PROJECT: ::cribble::Link<crate::rows::Issue, crate::rows::Project, ::cribble::One> = ::cribble::layers::held(0, "project", IssueFields::PROJECT_ID);
     #[doc = "The relation `parent`, to `crate::rows::Issue`."]
     pub const PARENT: ::cribble::Link<crate::rows::Issue, crate::rows::Issue, ::cribble::One> = ::cribble::Link::reference(1, "parent", &[::cribble::pair(IssueFields::PROJECT_ID, <crate::rows::Issue as ::cribble::Entity>::KEY.0), ::cribble::pair(IssueFields::PARENT_NO, <crate::rows::Issue as ::cribble::Entity>::KEY.1)]);
     #[doc = "The relation `others`, to `crate::rows::Project`."]
-    pub const OTHERS: ::cribble::LinkBy<crate::rows::Issue, crate::rows::Project, ::std::vec::Vec<i64>> = ::cribble::layers::held(2, "others", IssueFields::ALSO_IN);
+    pub const OTHERS: ::cribble::Link<crate::rows::Issue, crate::rows::Project, ::cribble::Many> = ::cribble::layers::held(2, "others", IssueFields::ALSO_IN);
     #[doc = "The relation `around`, to `crate::rows::Issue`."]
     pub const AROUND: ::cribble::Link<crate::rows::Issue, crate::rows::Issue, ::cribble::Many> = ::cribble::Link::join(3, "around", &[::cribble::pair(IssueFields::PROJECT_ID, IssueFields::PROJECT_ID)]).open();
     #[doc = "The relation `parts`, to `crate::rows::Issue`."]
@@ -76,22 +76,22 @@ const _: () = {
     type Of = crate::rows::Issue;
     fn cell(&self, __member: u16) -> ::cribble::Cell<'_> {
       match __member {
-        0 => ::cribble::layers::natural(&self.project_id),
-        1 => ::cribble::layers::natural(&self.no),
-        2 => ::cribble::layers::natural(&self.parent_no),
+        0 => ::cribble::layers::natural::<i64>(&self.project_id),
+        1 => ::cribble::layers::natural::<i64>(&self.no),
+        2 => ::cribble::layers::natural::<::core::option::Option<i64>>(&self.parent_no),
         3 => ::cribble::layers::worded::<::cribble::Nullable<::cribble::Blob<<::core::option::Option<::std::vec::Vec<u8>> as ::cribble::layers::Nested>::Inside>>, _, _>(&self.hash),
-        4 => ::cribble::layers::natural(&self.also_in),
-        5 => ::cribble::layers::natural(&self.stay),
+        4 => ::cribble::layers::natural::<::std::vec::Vec<i64>>(&self.also_in),
+        5 => ::cribble::layers::natural::<crate::rows::Stay>(&self.stay),
         _ => ::cribble::Cell::Null,
       }
     }
     fn each(&self, __member: u16, __f: &mut dyn ::core::ops::FnMut(::cribble::Cell<'_>) -> bool,) -> ::core::option::Option<bool> {
       match __member {
-        0 => ::cribble::layers::natural_each(&self.project_id, __f),
-        1 => ::cribble::layers::natural_each(&self.no, __f),
-        2 => ::cribble::layers::natural_each(&self.parent_no, __f),
-        4 => ::cribble::layers::natural_each(&self.also_in, __f),
-        5 => ::cribble::layers::natural_each(&self.stay, __f),
+        0 => ::cribble::layers::natural_each::<i64>(&self.project_id, __f),
+        1 => ::cribble::layers::natural_each::<i64>(&self.no, __f),
+        2 => ::cribble::layers::natural_each::<::core::option::Option<i64>>(&self.parent_no, __f),
+        4 => ::cribble::layers::natural_each::<::std::vec::Vec<i64>>(&self.also_in, __f),
+        5 => ::cribble::layers::natural_each::<crate::rows::Stay>(&self.stay, __f),
         _ => ::core::option::Option::None,
       }
     }
@@ -174,6 +174,11 @@ pub enum NoteFields {}
 const _: () = {
   #[allow(dead_code)]
   type A = ::std::alloc::Global;
+  #[allow(dead_code, deprecated)]
+  fn __allocator<A: ::core::alloc::Allocator>() {
+    fn __is<__T: ::core::alloc::Allocator +? ::core::marker::Sized>() {}
+    __is::<A>();
+  }
   impl NoteFields {
     #[doc = "The path to `text`."]
     pub const TEXT: ::cribble::PathTo<crate::rows::Note, ::packvec::Utf8Bytes<A>> = ::cribble::Path::new(0);
@@ -183,13 +188,13 @@ const _: () = {
     type Of = crate::rows::Note;
     fn cell(&self, __member: u16) -> ::cribble::Cell<'_> {
       match __member {
-        0 => ::cribble::layers::natural(&self.text),
+        0 => ::cribble::layers::natural::<::packvec::Utf8Bytes<A>>(&self.text),
         _ => ::cribble::Cell::Null,
       }
     }
     fn each(&self, __member: u16, __f: &mut dyn ::core::ops::FnMut(::cribble::Cell<'_>) -> bool,) -> ::core::option::Option<bool> {
       match __member {
-        0 => ::cribble::layers::natural_each(&self.text, __f),
+        0 => ::cribble::layers::natural_each::<::packvec::Utf8Bytes<A>>(&self.text, __f),
         _ => ::core::option::Option::None,
       }
     }

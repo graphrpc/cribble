@@ -1,7 +1,7 @@
 //! A row held against what its type says of it.
 use crate::{
   Cell, ListKind, MemberMeta, Members, Meta, Row,
-  link::RawPair,
+  link::{RawLink, RawPair},
   path::{Hop, Steps},
 };
 use core::{error, fmt};
@@ -16,7 +16,9 @@ mod tests;
 /// swapped in `cell`, or a null for a member that is said to have none. Then an answer from memory is
 /// wrong where the one from a database is right. It finds what differs in kind, in layers or in
 /// whether a null may stand there; two texts that are never null look the same to it. It holds the
-/// key, each `unique` and the pairs of each relation against the members too, through composites.
+/// key, each `unique` and the pairs of each relation against the members too, through composites
+/// that this row holds; a composite that this row does not have is not looked at. For extra members
+/// it asks only the first number past the declared ones, of `cell` and `each`.
 ///
 /// A row that a derive wrote agrees with its type.
 ///
@@ -45,9 +47,7 @@ mod tests;
 /// cribble::check_row(&Point { x: 1, label: None }).unwrap();
 /// ```
 pub fn check_row<R: Row<Of: Members>>(row: &R) -> Result<(), RowError> {
-  let of = Meta::of::<R::Of>();
-  declared(of)?;
-  given(of, row)
+  given(Meta::of::<R::Of>(), row)
 }
 
 /// Where a row, or a key, a `unique` or a relation, disagrees with the members of its type.
@@ -106,43 +106,75 @@ impl fmt::Display for RowError {
 
 impl error::Error for RowError {}
 
-/// The member at the end of that way, and whether a null may stand on it.
+/// The member at the end of that way, and whether a null may stand on it. Refuses any collection
+/// along the way.
 fn member(of: &'static Meta, at: Steps) -> Option<(&'static MemberMeta, bool)> {
   let (mut here, mut found) = (Some(of), None);
   let mut null = false;
   for hop in at.iter() {
     let Hop::Member(n) = hop else { return None };
     let m = here?.members().get(usize::from(n))?;
+    if !matches!(m.list(), ListKind::No) {
+      return None;
+    }
     null |= m.is_nullable();
     (here, found) = (m.inside(), Some(m));
   }
   found.map(|m| (m, null))
 }
 
+/// The holding-side member of a relation pair: `relation.way()` may cross at most one collection
+/// (and none on a to-one relation), and `pair.mine()` crosses none.
+fn mine_member(relation: &RawLink, pair: &RawPair) -> Option<&'static MemberMeta> {
+  let (mut here, mut last) = (Some(relation.root()), None);
+  let mut lists = 0u8;
+  for hop in relation.way().iter() {
+    let Hop::Member(n) = hop else { return None };
+    let m = here?.members().get(usize::from(n))?;
+    if !matches!(m.list(), ListKind::No) {
+      if relation.is_one() || lists > 0 {
+        return None;
+      }
+      lists = 1;
+    }
+    (here, last) = (m.inside(), Some(m));
+  }
+  if pair.mine().is_empty() {
+    return last.filter(|m| !matches!(m.list(), ListKind::No));
+  }
+  member(here?, pair.mine()).map(|(m, _)| m)
+}
+
 /// What a constant cannot follow, since it cannot ask a composite for its members.
 fn declared(of: &'static Meta) -> Result<(), RowError> {
   let fault = |name, fault| Err(RowError::new(of.name(), name, fault));
-  let single = |m: &MemberMeta| matches!(m.list(), ListKind::No);
-  for part in of.key() {
+  for (part, facts) in of.key().iter().zip(of.key_facts()) {
     match member(of, *part) {
-      Some((m, false)) if single(m) && m.ops().eq() && m.ops().ord() => {}
+      Some((m, false))
+        if m.ops().eq()
+          && m.ops().ord()
+          && m.kind() == facts.kind()
+          && m.inside() == facts.inside().map(|inside| inside()) => {}
       _ => return fault(None, RowFault::Key),
     }
   }
   for part in of.unique().iter().copied().flatten() {
     match member(of, *part) {
-      Some((m, _)) if single(m) && m.ops().eq() => {}
+      Some((m, _)) if m.ops().eq() => {}
       _ => return fault(None, RowFault::Unique),
     }
   }
   for relation in of.relations() {
     let meets = |pair: &RawPair| {
-      let mine = member(relation.root(), relation.way().then(pair.mine()));
+      let mine = mine_member(relation, pair);
       let its = member(relation.to(), pair.its());
-      let Some(((mine, _), (its, _))) = mine.zip(its) else {
+      let Some((mine, (its, _))) = mine.zip(its) else {
         return false;
       };
-      single(its) && its.ops().eq() && mine.kind() == its.kind() && mine.inside() == its.inside()
+      mine.ops().eq()
+        && its.ops().eq()
+        && mine.kind() == its.kind()
+        && mine.inside() == its.inside()
     };
     if !relation.pairs().iter().all(meets) {
       return fault(Some(relation.name()), RowFault::Pair);
@@ -153,6 +185,7 @@ fn declared(of: &'static Meta) -> Result<(), RowError> {
 
 /// What the row gives at each number, a composite's own members too.
 fn given(of: &'static Meta, row: &dyn Row) -> Result<(), RowError> {
+  declared(of)?;
   for (n, m) in (0..).zip(of.members()) {
     let fault = |fault| Err(RowError::new(of.name(), Some(m.name()), fault));
     let one = |cell: Cell<'_>, null: bool| match (cell, m.kind(), m.inside()) {
@@ -175,7 +208,9 @@ fn given(of: &'static Meta, row: &dyn Row) -> Result<(), RowError> {
     };
     let mut seen = Ok(());
     let whole = row.each(n, &mut |cell| {
-      seen = one(cell, null);
+      if seen.is_ok() {
+        seen = one(cell, null);
+      }
       seen.is_err()
     });
     seen?;
@@ -186,8 +221,11 @@ fn given(of: &'static Meta, row: &dyn Row) -> Result<(), RowError> {
       _ => return fault(RowFault::Kind),
     }
   }
-  match row.cell(of.members().len() as u16) {
-    Cell::Null => Ok(()),
+  let Ok(beyond) = u16::try_from(of.members().len()) else {
+    return Ok(());
+  };
+  match (row.cell(beyond), row.each(beyond, &mut |_| true)) {
+    (Cell::Null, None) => Ok(()),
     _ => Err(RowError::new(of.name(), None, RowFault::Beyond)),
   }
 }

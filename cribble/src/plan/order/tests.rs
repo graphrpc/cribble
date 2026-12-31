@@ -42,28 +42,67 @@ impl Composite for EmptyHolder {
   type Ops = ops::Opaque;
 }
 
+described!(EmptyBox: Anywhere {
+  0 MARK mark: Whole<Empty>, Never;
+} []);
+
+impl Composite for EmptyBox {
+  type Ops = ops::Opaque;
+}
+
+described!(NullableEmptyBox: Anywhere {
+  0 MARK mark: Whole<Empty>, Maybe;
+} []);
+
+impl Composite for NullableEmptyBox {
+  type Ops = ops::Opaque;
+}
+
+described!(HolderBox: Anywhere {
+  0 WRAP wrap: Whole<EmptyHolder>, Never;
+} []);
+
+impl Composite for HolderBox {
+  type Ops = ops::Opaque;
+}
+
 described!(OpaqueEmpty: Ready {
   0 ID id: i64, Never;
   1 RANK rank: i64, Never;
-  2 MARK mark: Whole<Empty>, Never;
+  2 HELD held: Whole<EmptyBox>, Never;
 } []);
 
-keyed!(OpaqueEmpty, i64, (ID: i64), unique &[&[OpaqueEmpty::MARK.steps()]]);
+keyed!(
+  OpaqueEmpty,
+  i64,
+  (ID: i64),
+  unique &[&[OpaqueEmpty::HELD.then(EmptyBox::MARK).steps()]]
+);
 
 described!(NullableOpaqueEmpty: Ready {
   0 ID id: i64, Never;
   1 RANK rank: i64, Never;
-  2 MARK mark: Whole<Empty>, Maybe;
+  2 HELD held: Whole<NullableEmptyBox>, Never;
 } []);
 
-keyed!(NullableOpaqueEmpty, i64, (ID: i64), unique &[&[NullableOpaqueEmpty::MARK.steps()]]);
+keyed!(
+  NullableOpaqueEmpty,
+  i64,
+  (ID: i64),
+  unique &[&[NullableOpaqueEmpty::HELD.then(NullableEmptyBox::MARK).steps()]]
+);
 
 described!(NestedOpaqueEmpty: Ready {
   0 ID id: i64, Never;
-  1 WRAP wrap: Whole<EmptyHolder>, Never;
+  1 HELD held: Whole<HolderBox>, Never;
 } []);
 
-keyed!(NestedOpaqueEmpty, i64, (ID: i64), unique &[&[NestedOpaqueEmpty::WRAP.steps()]]);
+keyed!(
+  NestedOpaqueEmpty,
+  i64,
+  (ID: i64),
+  unique &[&[NestedOpaqueEmpty::HELD.then(HolderBox::WRAP).steps()]]
+);
 
 described!(Ring: Anywhere {
   0 AGAIN again: Whole<Ring>, Never;
@@ -182,8 +221,11 @@ fn what_decides_nothing_is_left_out() {
   );
   let (order, _) = resolve([NullableOpaqueEmpty::RANK.asc()], small).unwrap();
   assert_eq!(order.compare(a, b), Ordering::Less);
-  let wrap_n = NestedOpaqueEmpty::WRAP.then(EmptyHolder::N).asc();
-  assert_eq!(said([wrap_n], small), ["wrap.n+", "id+"]);
+  let wrap_n = NestedOpaqueEmpty::HELD
+    .then(HolderBox::WRAP)
+    .then(EmptyHolder::N)
+    .asc();
+  assert_eq!(said([wrap_n], small), ["held.wrap.n+", "id+"]);
   let (order, _) = resolve([wrap_n], small).unwrap();
   assert_eq!(order.compare(a, b), Ordering::Less);
 }

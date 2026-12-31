@@ -30,10 +30,10 @@ fn an_enum_keeps_a_value_that_it_does_not_know() {
       old::Name::storable(&old::Name::Other(2)),
       old::Name::storable(&old::Name::Todo)
     ),
-    (Err(Unstorable::new("name", 2)), Ok(()))
+    (Err(Unstorable::no_name("name", 2)), Ok(()))
   );
   assert_eq!(
-    format!("{}", Unstorable::new("name", 2)),
+    format!("{}", Unstorable::no_name("name", 2)),
     "`name` is stored by name, and its unknown value 2 has none"
   );
   assert_eq!(
