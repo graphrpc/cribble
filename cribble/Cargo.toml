@@ -16,16 +16,23 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std"]
-alloc = ["cribble-model/alloc", "packvec/alloc", "vitrina/alloc"]
-std = ["cribble-model/std", "packvec/std", "vitrina/std"]
+alloc = ["cribble-model/alloc", "packvec/alloc", "serde_1?/alloc", "vitrina/alloc"]
+std = ["cribble-model/std", "packvec/std", "serde_1?/std", "vitrina/std"]
 
 derive = ["dep:cribble-derive"]
+serde_1 = ["dep:serde_1", "packvec/serde", "vitrina/serde_1"]
 
 [dependencies]
 cribble-derive = { workspace = true, optional = true }
 cribble-model = { workspace = true }
 packvec = { workspace = true, features = ["vitrina"] }
+serde_1 = { workspace = true, optional = true }
 vitrina = { workspace = true, features = ["allocator_api", "derive"] }
+
+[dev-dependencies]
+ciborium = { workspace = true }
+rmp-serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

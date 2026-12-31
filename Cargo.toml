@@ -27,6 +27,11 @@ cribble-sql = { path = "cribble-sql", version = "=0.0.0", default-features = fal
 
 # Text and bytes in the public API.
 packvec = { version = "0.3", default-features = false }
+# Serde traits for the inputs.
+ciborium = "0.2"
+rmp-serde = "1"
+serde_1 = { package = "serde_core", version = "1", default-features = false }
+serde_json = "1"
 # Getters and builders, and structs for the variants of an enum.
 vitrina = { version = "0.1", default-features = false }
 
