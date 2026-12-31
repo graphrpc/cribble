@@ -49,6 +49,21 @@
 //! `with_` and a `set_`. Whoever decodes a wire needs no more than these, and they stay too. Each has
 //! a getter of its name as well, and `eq` and `ne` are two of them: so `a == b` compares two inputs,
 //! and `a.eq(&b)` does not compile.
+//!
+//! With the feature `serde_1`, each input, [`Direction`], [`Nulls`] and [`Paging`](crate::Paging)
+//! implement `Serialize` and `Deserialize` for the default allocator, by the wire names of
+//! `cribble_model::inputs()`. Absent fields are omitted when written and each input reads by the
+//! kind the format holds, so the format has to name its fields and know the kinds of its values
+//! (JSON, CBOR, MessagePack with names; not CSV, postcard or bincode). On an input, nulls are read
+//! as [`Presence::Null`] for the gate to refuse, and a value a format itself writes as null (such
+//! as an infinite float in JSON) is read as null and refused there too. In
+//! [`Paging`](crate::Paging) a null is the same as an absent field, since clients send
+//! `after: null` for the first page. Unknown and duplicate fields fail by name, and a leaf value
+//! that cannot be read fails by naming its field without printing what the client sent. An error
+//! of the reader itself in the middle of a value is reported that way too, so a service reading
+//! from a socket takes the message in whole first; a filter of the application's own words its
+//! errors itself. `#[serde(flatten)]` is not supported. What a message costs in memory while being
+//! decoded into structs is the decoder's: see [`Gate::read`](crate::Gate::read).
 use core::fmt;
 use packvec::Utf8Bytes;
 use std::{
@@ -60,6 +75,8 @@ use vitrina::View;
 pub use vitrina::Presence;
 
 mod asked;
+#[cfg(feature = "serde_1")]
+mod serde;
 #[cfg(test)]
 mod tests;
 
@@ -84,134 +101,134 @@ macro_rules! inputs {
     inputs!(@ $head {
       $($f)*
       /// Whether it is null.
-      is_null: bool,
+      is_null "isNull" value: bool,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} differs $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// It is another value than that, or null.
-      differs_from: T,
+      differs_from "differsFrom" value: T,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} equal $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// It is that value.
-      eq: T,
+      eq "eq" value: T,
       /// It is another value.
-      ne: T,
+      ne "ne" value: T,
       /// It is one of those values. None of them: no row. A client writes it `in`.
-      is_in: Vec<T, A>,
+      is_in "in" value: Vec<T, A>,
       /// It is none of those values. None of them: every row.
-      not_in: Vec<T, A>,
+      not_in "notIn" value: Vec<T, A>,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} order $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// It lies below.
-      lt: T,
+      lt "lt" value: T,
       /// It lies below, or is that value.
-      le: T,
+      le "le" value: T,
       /// It lies above.
-      gt: T,
+      gt "gt" value: T,
       /// It lies above, or is that value.
-      ge: T,
+      ge "ge" value: T,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} text $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// It begins with that text.
-      starts_with: Utf8Bytes<A>,
+      starts_with "startsWith" value: Utf8Bytes<A>,
       /// It ends with that text.
-      ends_with: Utf8Bytes<A>,
+      ends_with "endsWith" value: Utf8Bytes<A>,
       /// That text stands in it.
-      contains: Utf8Bytes<A>,
+      contains "contains" value: Utf8Bytes<A>,
       /// Whether `A` to `Z` are read as `a` to `z` by equality and by the tests on text that stand
       /// beside it. An order and a pattern are refused beside it.
-      ascii_ci: bool,
+      ascii_ci "asciiCi" value: bool,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} pattern $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// That regular expression matches it.
-      matches: Utf8Bytes<A>,
+      matches "matches" value: Utf8Bytes<A>,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} bits $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// Every bit of that mask is set.
-      has_all: T,
+      has_all "hasAll" value: T,
       /// A bit of that mask is set.
-      has_any: T,
+      has_any "hasAny" value: T,
       /// No bit of that mask is set.
-      has_none: T,
+      has_none "hasNone" value: T,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} stretch $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// They share an instant.
-      overlaps: Span<T>,
+      overlaps "overlaps" nested: Span<T>,
       /// It has all of that range in it.
-      encloses: Span<T>,
+      encloses "encloses" nested: Span<T>,
       /// That range has all of it.
-      enclosed_by: Span<T>,
+      enclosed_by "enclosedBy" nested: Span<T>,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} ends $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// Where it starts.
-      start: T,
+      start "start" value: T,
       /// Where it ends, which is not in it.
-      end: T,
+      end "end" value: T,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} members $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// That value is among them.
-      has: T,
+      has "has" value: T,
       /// Each of those values is among them. No value: every row.
-      has_all: Vec<T, A>,
+      has_all "hasAll" value: Vec<T, A>,
       /// One of those values is among them.
-      has_any: Vec<T, A>,
+      has_any "hasAny" value: Vec<T, A>,
       /// Every element is one of those values.
-      within_set: Vec<T, A>,
+      within_set "withinSet" value: Vec<T, A>,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} each $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// One of them meets that condition.
-      any: F,
+      any "any" nested: F,
       /// Each of them meets it. It holds where there is none.
-      all: F,
+      all "all" nested: F,
       /// None of them meets it.
-      none: F,
+      none "none" nested: F,
       /// Whether there is none.
-      is_empty: bool,
+      is_empty "isEmpty" value: bool,
       /// How many they are.
-      count: Ordered<i32, A>,
+      count "count" nested: Ordered<i32, A>,
     } $($rest)*);
   };
   (@ $head:tt {$($f:tt)*} one $($rest:ident)*) => {
     inputs!(@ $head {
       $($f)*
       /// It is there, and meets that condition.
-      is: F,
+      is "is" nested: F,
       /// Whether it is there, and may be seen.
-      is_found: bool,
+      is_found "isFound" value: bool,
     } $($rest)*);
   };
   (@
     [$(#[$doc:meta])* $n:ident [$($p:ident),+] [$($a:ident)?]]
-    {$($(#[$said:meta])* $f:ident: $t:ty,)+}
+    {$($(#[$said:meta])* $f:ident $wire:literal $kind:ident: $t:ty,)+}
   ) => {
     $(#[$doc])*
     #[derive(Clone, View)]
@@ -222,8 +239,8 @@ macro_rules! inputs {
 
     #[cfg(test)]
     impl<$($p,)+ $($a: Allocator)?> tests::Listed for $n<$($p,)+ $($a)?> {
-      const FIELDS: &'static [(&'static str, &'static str)] =
-        &[$((stringify!($f), stringify!($t)),)+];
+      const FIELDS: &'static [(&'static str, &'static str, &'static str)] =
+        &[$((stringify!($f), $wire, stringify!($t)),)+];
     }
 
     impl<$($p: PartialEq,)+ $($a: Allocator)?> PartialEq for $n<$($p,)+ $($a)?> {
@@ -239,6 +256,9 @@ macro_rules! inputs {
         out.finish()
       }
     }
+
+    #[cfg(feature = "serde_1")]
+    serde::input_serde!($n [$($p),+] { $($f $wire $kind,)+ });
   };
 }
 

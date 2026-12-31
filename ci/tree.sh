@@ -6,7 +6,8 @@ set -euo pipefail
 view="vitrina vitrina-derive vitrina-grammar vitrina-codegen cower rustversion heck proc-macro2 quote syn
   unicode-ident"
 tools="cribble-model cribble-codegen cribble-derive $view"
-core="cribble packvec typenum"
+# `serde_core` declares `serde_derive` under `cfg(any())`, which `--target all` lists.
+core="cribble packvec serde_core serde_derive typenum"
 bad=0
 
 # <crate> <the crates that may stand in its tree>
