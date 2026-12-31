@@ -128,6 +128,9 @@ struct Walk<'s, A: Allocator> {
   of: &'static Meta,
   /// The collection, if its elements are gone through.
   list: Option<Steps>,
+  /// What the mapping says of its rows. A word about a relation stands there, also where an element
+  /// has it.
+  row: &'s Words<A>,
   own: Option<Speaker<'s, A>>,
   like: Option<Speaker<'s, A>>,
   /// Where the columns of this table begin.
@@ -144,8 +147,14 @@ impl<A: Allocator> Walk<'_, A> {
     self.own(at, word).or_else(there)
   }
 
+  /// Whether nothing takes a member out. A word about a relation names all that the relation is in.
   fn has(&self, at: Steps) -> bool {
-    has(self.own.as_ref(), self.like.as_ref(), at)
+    let (own, like) = (self.own.as_ref(), self.like.as_ref());
+    let is_named = || {
+      let way = self.list.map_or(Some(at), |list| join(list, at));
+      way.is_some_and(|way| self.row.speak_of(way))
+    };
+    has(own, like, at) || !own.is_some_and(|own| own.lacks(at)) && is_named()
   }
 
   /// The way from the entity.
@@ -413,6 +422,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       table: n,
       of: table.of(),
       list,
+      row: table.words(),
       own: Some(own),
       like: None,
       first: 0,
@@ -430,7 +440,8 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
         self.tell(n, Fault::OfView(OfViewFault::new(place, word)))?
       }
       let is_lacks = |way: Steps| way == at && word.is_lacks();
-      if begins(at).any(|way| !is_lacks(way) && words.find(way, Word::Lacks).is_some()) {
+      let lacks = |way: Steps| !is_lacks(way) && words.find(way, Word::Lacks).is_some();
+      if begins(at).any(lacks) || list.is_none() && table.elements_lack(at) {
         self.tell(n, Fault::Lacked(LackedFault::new(place, word, None)))?
       }
       if word.is_lacks() && Self::is_of_key(&walk, at)? {
@@ -474,6 +485,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       table: n,
       of: table.of(),
       list: None,
+      row: table.words(),
       own: Some(Speaker::Row(table)),
       like: like.map(Speaker::Row),
       first: columns,
@@ -752,6 +764,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       table: n,
       of: table.of(),
       list: Some(at),
+      row: table.words(),
       own: own.map(Speaker::Element),
       like: there.map(Speaker::Element),
       first: columns,

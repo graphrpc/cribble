@@ -3,7 +3,7 @@ use crate::{
   elements::RawElements,
   index::RawIndex,
   sealed::Sealed,
-  words::{Said, Words},
+  words::{Said, Words, behind},
 };
 use core::{fmt, marker::PhantomData};
 use cribble::{Entity, Link, List, Meta, Path, Scalar, Shape, Steps, path::Stored, plan::Room};
@@ -88,6 +88,15 @@ impl<A: Allocator> RawTable<A> {
   pub(crate) fn elements_of(&self, list: Steps) -> Option<&RawElements<A>> {
     let found = self.elements.iter().find(|(at, _)| *at == list);
     found.map(|(_, elements)| elements)
+  }
+
+  /// Whether the elements of a collection lack that, or what it is in. It is told by what is said of
+  /// them, while the word about a relation that they have stands with those about the rows.
+  pub(crate) fn elements_lack(&self, at: Steps) -> bool {
+    let lack = |(list, elements): &(Steps, RawElements<A>)| {
+      behind(*list, at).is_some_and(|at| elements.words().lack(at))
+    };
+    self.elements.iter().any(lack)
   }
 
   pub(crate) fn indexes(&self) -> &[RawIndex] {
