@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/cribble-rusqlite"
 description = "Runs cribble's SQL on rusqlite."
 keywords = ["cribble", "query"]

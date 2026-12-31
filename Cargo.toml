@@ -17,7 +17,6 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/graphrpc/cribble"
-homepage = "https://github.com/graphrpc/cribble"
 
 [workspace.dependencies]
 cribble = { path = "cribble", version = "=0.0.0", default-features = false }
@@ -28,9 +27,8 @@ cribble-sql = { path = "cribble-sql", version = "=0.0.0", default-features = fal
 
 # Text and bytes in the public API. A commit until 0.2 is on crates.io.
 packvec = { version = "0.2", default-features = false }
-# Getters and builders, and structs for the variants of an enum. A commit until the next release
-# is on crates.io.
-vitrina = { version = "0.1", default-features = false }
+# Getters and builders, and structs for the variants of an enum.
+vitrina = { version = "0.1.4", default-features = false }
 
 proc-macro2 = "1"
 quote = "1"

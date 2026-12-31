@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/cribble-model"
 description = "The words and rules of cribble: operators, the neutral model of an entity, the names it gives, and cribble's inputs as plain facts."
 keywords = ["cribble", "query"]
