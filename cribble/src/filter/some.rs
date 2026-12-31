@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
   HoldsForm, KindName, ListKind, MemberMeta,
-  fixture::entities::{Dice, TEXTS},
+  fixture::entities::{Dice, TEXTS, Wide},
   path::Hop,
 };
 use std::vec;
@@ -294,8 +294,13 @@ impl Some_<'_> {
   }
 
   fn operand(&mut self, kind: KindName, folded: bool, m: Option<&'static MemberMeta>) {
-    use crate::{Number, ValueRef};
+    use crate::{Number, Scalar, ValueRef, fixture::entities::Held};
+    let wide;
     let v = match kind {
+      KindName::Number if m.and_then(|m| m.holds().bits()) == Some(129) => {
+        wide = Wide::some(self.dice);
+        ValueRef::Number(Wide::lower(&wide))
+      }
       KindName::Number => {
         let most = match m.map(|m| m.holds().form()) {
           Some(HoldsForm::Flags(_)) => 8,

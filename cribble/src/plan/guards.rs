@@ -28,6 +28,8 @@ impl<A: Allocator + Clone> Plan<A> {
   }
 
   /// Asks for that too. No policy is asked, and what nobody passes bounds the whole scope.
+  ///
+  /// After an error the plan is not to be read. Its scope may be lost, and then it gives no part.
   pub(crate) fn narrow(&mut self, more: Made<A>) -> Result<(), Rejection> {
     let (of, caps) = (self.meta, self.limits());
     let (more, said) = Tree::write(of, more, &mut self.links, None, &caps)?;
@@ -83,8 +85,8 @@ impl<A: Allocator + Clone> Plan<A> {
     Ok(())
   }
 
-  /// Every entity whose rows are read, each once, the one that is asked for first. Those that only a
-  /// guard reads are among them, and [`Guards::of`] knows all the others.
+  /// Every entity whose rows are read, each once, the one that is asked for first. Once the guard is
+  /// given, those that only a guard reads are among them, and [`Guards::of`] knows all the others.
   pub(crate) fn entities(&self) -> impl Iterator<Item = &'static Meta> {
     let links = self.links.iter().enumerate();
     let far = links.filter_map(|(i, link)| {

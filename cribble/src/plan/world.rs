@@ -4,7 +4,7 @@ use super::*;
 use crate::{
   Cell, Entity, Filter, Gate, ListKind, RawLink, Row, Settings,
   filter::{Given, Said, some::some},
-  fixture::entities::*,
+  fixture::{Dec, entities::*},
   meta::leaves,
   path::Hop,
   request::Request,
@@ -57,6 +57,15 @@ pub(crate) fn trusted<E: Entity>(filter: Filter<E>) -> Option<Plan> {
   }
 }
 
+/// The same plan, but that the one test of its filter is about a key of an order.
+pub(crate) fn on_a_key(mut plan: Plan) -> Plan {
+  let [Node::Test(test)] = &mut plan.filter.nodes[..] else {
+    panic!("{plan:?}")
+  };
+  test.subject = Subject::Key(0);
+  plan
+}
+
 /// How often a law is tried: more often where `TIMES` says so.
 pub(crate) fn times() -> usize {
   let times = std::option_env!("TIMES").and_then(|n| n.parse().ok());
@@ -74,7 +83,8 @@ macro_rules! every {
     $f::<Label>($world, $dice, 40, $seen);
     $f::<Note>($world, $dice, 40, $seen);
     $f::<Memo>($world, $dice, 40, $seen);
-    $f::<Word>($world, $dice, 20, $seen)
+    $f::<Word>($world, $dice, 20, $seen);
+    $f::<Badge>($world, $dice, 40, $seen)
   }};
 }
 pub(crate) use every;
@@ -119,10 +129,11 @@ fn passes(
     (Op::Infix, ValueRef::Text(v), [ValueRef::Text(one)]) => v.contains(one),
     (Op::Suffix, ValueRef::Text(v), [ValueRef::Text(one)]) => v.ends_with(one),
     (Op::HasAll | Op::HasAny, ValueRef::Number(v), [ValueRef::Number(mask)]) => {
-      let [v, mask] = [v, *mask].map(|n| n.integer().unwrap());
+      let [v, mask] = [v, *mask].map(|n| Dec::read(&n).bits(200));
+      let mut both = v.into_iter().zip(mask);
       match op {
-        Op::HasAll => v & mask == mask,
-        _ => v & mask != 0,
+        Op::HasAll => both.all(|(v, mask)| v || !mask),
+        _ => both.any(|(v, mask)| v && mask),
       }
     }
     _ => panic!("{op} on {v:?}"),
@@ -183,6 +194,7 @@ impl World {
     me.add::<Strange>(dice, n);
     me.add::<Memo>(dice, n);
     me.add::<Word>(dice, n);
+    me.add::<Badge>(dice, n);
     me
   }
 
@@ -609,4 +621,4 @@ macro_rules! tenants {
   };
 }
 
-tenants!(Project Issue Desk User Sprint; Label Note Strange Memo Word);
+tenants!(Project Issue Desk User Sprint; Label Note Strange Memo Word Badge);

@@ -157,6 +157,11 @@ impl<A: Allocator> KeyList<A> {
     self.members.len().max(1)
   }
 
+  /// The value at that place, which is one of them.
+  pub(crate) fn key(&self, i: u32) -> &[Operand<A>] {
+    &self.values[i as usize * self.parts()..][..self.parts()]
+  }
+
   /// The memory in which it lies.
   pub(crate) fn alloc(&self) -> A
   where

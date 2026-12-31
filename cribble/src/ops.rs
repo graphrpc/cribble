@@ -23,7 +23,9 @@ pub type Ordered = Ops<true, true, false, false, false>;
 /// Those, and the tests on text.
 pub type Textual = Ops<true, true, true, false, false>;
 
-/// Equality, and the tests on bits.
+/// Equality, and the tests on bits. A set of flags is a whole number, and
+/// [`Scalar::lower`](crate::Scalar::lower) lends it with scale 0: one that has a scale meets neither a
+/// test on bits nor its `not`, even if it is whole.
 pub type Flags = Ops<true, false, false, true, false>;
 
 /// Equality.

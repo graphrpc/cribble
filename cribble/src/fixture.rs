@@ -103,6 +103,29 @@ impl Dec {
     }
   }
 
+  /// The lowest bits of a whole number, from the lowest on, as two's complement has them.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn bits(&self, n: usize) -> Vec<bool> {
+    assert_eq!(self.scale, 0);
+    let mut left = self.clone();
+    (0..n)
+      .map(|_| {
+        let odd = left.digits.last().is_some_and(|d| d % 2 == 1);
+        // half of it, rounded down: below zero that is away from zero
+        if odd && left.negative {
+          left = left.up()
+        }
+        let mut rest = 0;
+        for d in &mut left.digits {
+          let v = rest * 10 + *d;
+          (*d, rest) = (v / 2, v % 2)
+        }
+        left = Self::of(left.negative, left.digits.clone(), 0);
+        odd
+      })
+      .collect()
+  }
+
   pub(crate) fn power_of_two(n: u32) -> Self {
     let mut d = vec![1u8];
     for _ in 0..n {
@@ -173,7 +196,8 @@ impl Dec {
   /// Out of a number, by its limbs.
   pub(crate) fn read(n: &Number<'_>) -> Self {
     let negative = n.negative();
-    let mut le: Vec<u8> = (0..n.limbs())
+    // above its highest limb stands its sign, which may be all that tells -2^128 from zero
+    let mut le: Vec<u8> = (0..=n.limbs())
       .flat_map(|i| n.limb(i).to_le_bytes())
       .collect();
     if negative {

@@ -13,7 +13,7 @@ fn a_query_says_by_its_type_whether_its_guard_is_there() {
   let gate = Gate::untrusted(&settings);
   let query: Checked<Issue, NeedsGuard<Viewer>> = gate.check(Issue::NO.eq(1)).unwrap();
   let query: Checked<Issue, Ready> = query.guard(&Viewer { tenant: 1 }).unwrap();
-  assert!(!query.is_never());
+  assert!(query.matcher().is_ok());
   // one without a guard is there at once
   let query: Checked<Label, Ready> = gate.check(Request::list()).unwrap();
   assert_eq!(query.entities().count(), 1);
@@ -51,7 +51,16 @@ fn a_query_at_its_caps_needs_little_stack() {
       .narrow(parts(7))
       .unwrap()
       .copy_in(&std::alloc::Global);
-    assert!(twice.is_ok())
+    assert!(twice.is_ok());
+    // what is told of a row
+    let label = Issue::BATCHES.any(Batch::LABEL_IDS.has(3));
+    let query = asked(deep(label, 16)).unwrap();
+    let row = Issue {
+      tenant: 1,
+      no: 15,
+      ..Issue::default()
+    };
+    assert!(query.matcher().unwrap().matches(&row))
   };
   let small = thread::Builder::new().stack_size(256 << 10);
   small.spawn(body).unwrap().join().unwrap()

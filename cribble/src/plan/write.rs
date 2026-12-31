@@ -2,7 +2,8 @@
 //! name put to the policy before anything is said of its own operands.
 //!
 //! It calls itself for each group and each scope, and holds both to their limits as it opens them. So
-//! no filter reaches the end of the stack.
+//! no filter reaches the end of the stack. A whole composite that is compared becomes up to three
+//! groups more inside each other, which `Depth` does not count: it is about what was said.
 use super::*;
 use crate::{
   Ask, BadValue, Cost, FieldPath, HoldsForm, KindName, Limit, Limits, ListKind, OpSet, Policy, Use,

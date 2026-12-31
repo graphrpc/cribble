@@ -62,6 +62,8 @@ mod gate;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod link;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod matcher;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod memory;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod meta;
@@ -95,6 +97,7 @@ pub use {
   filter::{AsciiCi, Count, Filter, Ranged},
   gate::Gate,
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
+  matcher::Matcher,
   memory::{Memory, OutOfMemory},
   meta::{
     Composite, Entity, GuardIn, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaId, Parts, Whole,

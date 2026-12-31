@@ -219,6 +219,17 @@ fn a_guard_that_says_nothing_is_an_error() {
   assert_eq!(of(vec![]), (Err(lost), Err(lost)));
 }
 
+/// Nor may a scope or a filter that was lost.
+#[test]
+fn a_plan_without_a_scope_or_a_filter_gives_no_part() {
+  let lost = Rejection::NoGuard(NoGuardRejection::new(Meta::of::<Issue>()));
+  let (scope, filter) = (tree(0), tree(0));
+  for plan in [Plan { scope, ..plan() }, Plan { filter, ..plan() }] {
+    assert_eq!(plan.parts().map(drop), Err(lost))
+  }
+  assert!(plan().parts().is_ok())
+}
+
 #[test]
 fn a_test_finds_its_own_operands() {
   let tree = tree(8);

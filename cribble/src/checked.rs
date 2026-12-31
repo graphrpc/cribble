@@ -1,6 +1,6 @@
 //! A request that may be asked.
 use crate::{
-  Cost, Entity, Filter, Meta, OutOfMemory, Rejection,
+  Cost, Entity, Filter, Matcher, Meta, OutOfMemory, Rejection,
   guard::{NeedsGuard, Ready, Stands},
   plan::Plan,
 };
@@ -115,7 +115,7 @@ impl<E: Entity, G, A: Allocator + Clone> Checked<E, G, A> {
   }
 
   /// Every entity whose rows are read, each once, the one that is asked for first. Those that only a
-  /// guard asks for are among them.
+  /// guard asks for are among them once the guard is given.
   pub fn entities(&self) -> impl Iterator<Item = &'static Meta> {
     self.plan.entities()
   }
@@ -158,5 +158,11 @@ impl<E: Entity, A: Allocator + Clone> Checked<E, Ready, A> {
   #[doc(hidden)]
   pub const fn plan(&self) -> &Plan<A> {
     &self.plan
+  }
+
+  /// Whatever tells in memory which rows meet it. It is refused where rows of a relation are needed,
+  /// in a guard too: those are not at hand.
+  pub fn matcher(&self) -> Result<Matcher<'_, E, A>, Rejection> {
+    Matcher::new(&self.plan)
   }
 }

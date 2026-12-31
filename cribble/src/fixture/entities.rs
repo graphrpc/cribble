@@ -106,6 +106,10 @@ held! {
   State, dice => [State::Todo, State::Done, State::Other(7)][dice.roll(3) as usize].clone();
   Size, dice => Size(State::some(dice));
   Rights, dice => Rights(dice.roll(8) as u32);
+  Wide, dice => Wide {
+    negative: dice.roll(2) == 0,
+    limbs: [0; 2].map(|_| [0, 0, 1, 1 << 63, u64::MAX][dice.roll(5) as usize]),
+  };
   Secret, dice => Secret(String::some(dice));
 }
 
@@ -179,6 +183,38 @@ impl Scalar for Rights {
 
   fn lower(v: &Self) -> Number<'_> {
     Number::int(i128::from(v.0))
+  }
+}
+
+/// Flags of 128 bits and a sign, which has no limb of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Wide {
+  pub(crate) negative: bool,
+  pub(crate) limbs: [u64; 2],
+}
+
+impl Limbs for Wide {
+  fn negative(&self) -> bool {
+    self.negative
+  }
+
+  fn limbs(&self) -> usize {
+    2
+  }
+
+  fn limb(&self, i: usize) -> u64 {
+    self.limbs[i]
+  }
+}
+
+impl Scalar for Wide {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Flags;
+  const HOLDS: Holds = Holds::signed(129);
+
+  fn lower(v: &Self) -> Number<'_> {
+    Number::wide(v)
   }
 }
 
@@ -618,7 +654,7 @@ members!(Label: Ready {
   0 ID id: i64 => i64, Never, with_policy(PolicyWord::Open);
   1 NAME name: String => String, Never;
   2 SPAN span: Option<Span> => Whole<Span>, Maybe;
-} [Label::SAME, Label::ALIKE, Label::NOTES, Label::SPANS] closed());
+} [Label::SAME, Label::ALIKE, Label::NOTES, Label::SPANS, Label::BADGES] closed());
 
 keyed!(Label, i64, (ID: i64));
 
@@ -633,6 +669,28 @@ impl Label {
   /// One pair of two composites, which may be null, and may have a null in them.
   pub(crate) const SPANS: Link<Label, Label, Many> =
     Link::join(3, "spans", &[pair(Label::SPAN, Label::SPAN)]).open();
+
+  /// A key there is an element by itself.
+  pub(crate) const BADGES: Link<Label, Badge, Many> = Badge::LABELS.back(4, "badges");
+}
+
+// No guard. Its flags are wider than any number of std's, and its labels are elements without members.
+members!(Badge: Ready {
+  0 ID id: i64 => i64, Never;
+  1 LABEL_IDS label_ids: Vec<i64> => List<i64>, Never;
+  2 BITS bits: Wide => Wide, Never;
+  3 MORE more: Option<Wide> => Wide, Maybe;
+} [Badge::LABELS]);
+
+keyed!(Badge, i64, (ID: i64));
+
+impl Badge {
+  pub(crate) const LABELS: Link<Badge, Label, Many> = Link::references(
+    0,
+    "labels",
+    Badge::LABEL_IDS,
+    &[pair(Badge::LABEL_IDS.item(), Label::KEY.0)],
+  );
 }
 
 // No guard, and a composite in it whose reference leads to a guarded entity. No path of it reaches

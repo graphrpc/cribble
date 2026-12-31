@@ -11,9 +11,11 @@
 //! case_ends_of_another_type: E0277, "this operand cannot be borrowed for `Utf8Vec`"
 //! case_rows_of_another_entity: E0271, "`<Project as Row>::Of == Issue`"
 //! case_no_guard: E0308, "expected `Checked<Issue>`, found `Checked<Issue, NeedsGuard<Viewer>>`"
+//! case_no_guard_matcher: E0599, "no method named `matcher`"
 //! case_guard_twice: E0599, "no method named `guard`"
 //! case_guard_from_another_type: E0308, "expected `&Viewer`, found `&i64`"
 //! case_more_of_another_entity: E0308, "expected `Filter<Issue>`, found `Filter<Project>`"
+//! case_a_matcher_of_another_entity: E0271, "`<Project as Row>::Of == Issue`"
 #![allow(dead_code, unexpected_cfgs)]
 
 use cribble::{enums::*, guard::*, ops, path::*, plan::Context, *};
@@ -430,8 +432,8 @@ fn program<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
   Ok((row, list, copy, named, again, guard))
 }
 
-/// It goes on: what a client asks is checked, gets its guard and what the server's own code adds, and
-/// moves to another memory.
+/// It goes on: what a client asks is checked, gets its guard and what the server's own code adds,
+/// moves to another memory, and tells of a row whether it is in the answer.
 fn checked<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
   let row = read(&a)?;
   let settings = Settings::new();
@@ -445,11 +447,14 @@ fn checked<A: Allocator + Clone + Debug>(a: A) -> Result<impl Debug, BadValue> {
     let query = gate.check(list)?.guard(&viewer)?;
     let query = query.narrow(Issue::TITLE.within(a.clone()).is_present())?;
     let copy = query.copy_in(a.clone())?;
-    Ok::<_, Rejection>((query, copy))
+    let is = copy.matcher()?.matches(&row);
+    Ok::<_, Rejection>((query, copy, is))
   };
   let named = || {
     let keys = Request::by_rows_in(&[IssueKey(OTHER), IssueKey(ID)], a.clone());
-    gate.check(keys)?.without_guard("a job of the service")
+    let query = gate.check(keys)?.without_guard("a job of the service")?;
+    let of = query.matcher()?;
+    Ok::<_, Rejection>([of.matches(&row), of.matches(&IssueKey(LONG))])
   };
   Ok((list(), named()))
 }
@@ -474,6 +479,8 @@ fn a_query_in_an_arena_asks_the_heap_for_nothing() {
   let said = beside(|| checked(&arena));
   assert_eq!(said, format!("{:?}", checked(Global)));
   assert!(!said.contains("OutOfMemory"), "{said}");
+  // the row is in the answer, and one of another key is not
+  assert!(said.ends_with("true)), Ok([true, false])))"), "{said}");
 }
 
 #[test]
@@ -481,6 +488,24 @@ fn a_query_is_whole_or_out_of_memory() {
   let there = whole_or_out_of_memory(|memory| beside(|| checked(memory)));
   let heap = whole_or_out_of_heap(|| checked(Global));
   assert!(there > 100 && heap > 100, "{there} {heap}");
+}
+
+/// What a matcher looks up is there once it is made.
+#[test]
+fn a_row_asks_for_no_memory() {
+  let (memory, settings) = (Metered::granting_all(), Settings::new());
+  let row = read(&Global).unwrap();
+  let title = Issue::TITLE.within(&memory);
+  let asked = title
+    .ascii_ci()
+    .contains("LIES IN")
+    .and(title.is_in([Utf8Bytes::copy_from_str(ID), Utf8Bytes::copy_from_str(LONG)]));
+  let query = Gate::trusted(&settings).check(asked).unwrap();
+  let query = query.guard(&Viewer { tenant: 7 }).unwrap();
+  let of = query.matcher().unwrap();
+  let before = memory.asked();
+  let said = beside(|| of.matches(&row));
+  assert_eq!((&*said, memory.asked()), ("true", before))
 }
 
 /// To pass an operand takes nothing, and to keep it takes what it does by value.
@@ -563,6 +588,11 @@ fn wrong(gate: Gate<'_>) -> Checked<Issue> {
   gate.check(Issue::TENANT.eq(7)).unwrap()
 }
 
+#[cfg(case_no_guard_matcher)]
+fn wrong(query: Checked<Issue, NeedsGuard<Viewer>>) -> bool {
+  query.matcher().is_ok()
+}
+
 #[cfg(case_guard_twice)]
 fn wrong(query: Checked<Issue>) {
   let _ = query.guard(&Viewer { tenant: 7 });
@@ -576,4 +606,9 @@ fn wrong(query: Checked<Issue, NeedsGuard<Viewer>>) {
 #[cfg(case_more_of_another_entity)]
 fn wrong(query: Checked<Issue>) {
   let _ = query.narrow(Project::ID.eq(1));
+}
+
+#[cfg(case_a_matcher_of_another_entity)]
+fn wrong(of: Matcher<'_, Issue>, row: Project) -> bool {
+  of.matches(&row)
 }

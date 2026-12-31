@@ -1,0 +1,467 @@
+//! Whether a row meets a checked query, told in memory.
+//!
+//! It reads the plan as a backend does, and has no second form of it. It calls itself for each group
+//! and each collection, no deeper than the caps let: 32 and 8. A whole composite that is compared adds
+//! up to three groups, and a scope to which the server's code added has one more.
+use crate::{
+  Cell, Number, Op, OutOfMemory, Quant, Rejection, Row, Steps, ValueRef,
+  memory::Room,
+  number::Limbs,
+  op::Subject,
+  plan::{Each, Guard, Keys, Node, Part, Plan, Test, Tree},
+  reach::collection,
+  rejection::{NeedsRowsRejection, NoGuardRejection, NotYetRejection},
+  request::KeyList,
+};
+use core::{cmp::Ordering, fmt, marker::PhantomData, ops::Bound};
+use std::{
+  alloc::{Allocator, Global},
+  vec::Vec,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Tells which rows of `E` meet a query. It borrows the query, and what it adds lies in the same
+/// memory. No row asks for memory.
+///
+/// A row is read as it lies, so it may be one that is not stored yet, or one that is no longer.
+///
+/// ```
+/// # use cribble::{guard::NeedsGuard, Cell, Entity, Filter, Gate, Guarded, Members, Parts, Path, Row};
+/// # use cribble::{Scalar, Settings};
+/// # struct Issue {
+/// #   id: i64,
+/// #   tenant: i64,
+/// #   archived: bool,
+/// # }
+/// # impl Issue {
+/// #   const ID: Path<Issue, i64> = Path::new(0);
+/// #   const TENANT: Path<Issue, i64> = Path::new(1);
+/// #   const ARCHIVED: Path<Issue, bool> = Path::new(2);
+/// # }
+/// # impl Row for Issue {
+/// #   type Of = Self;
+/// #   fn cell(&self, member: u16) -> Cell<'_> {
+/// #     match member {
+/// #       0 => Cell::Value(<i64 as Scalar>::lower(&self.id).into()),
+/// #       1 => Cell::Value(<i64 as Scalar>::lower(&self.tenant).into()),
+/// #       2 => Cell::Value(<bool as Scalar>::lower(&self.archived).into()),
+/// #       _ => Cell::Null,
+/// #     }
+/// #   }
+/// #   fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+/// #     None
+/// #   }
+/// # }
+/// # impl Members for Issue {
+/// #   type Guarding = NeedsGuard<Viewer>;
+/// #   const PARTS: Parts = Parts::new(
+/// #     "Issue",
+/// #     &[Issue::ID.named("id"), Issue::TENANT.named("tenant"), Issue::ARCHIVED.named("archived")],
+/// #     &[],
+/// #   );
+/// # }
+/// # impl Entity for Issue {
+/// #   type Key = i64;
+/// #   type KeyPaths = (Path<Issue, i64>,);
+/// #   const KEY: Self::KeyPaths = (Issue::ID,);
+/// # }
+/// # #[derive(Clone)]
+/// # struct Viewer {
+/// #   tenant: i64,
+/// # }
+/// # impl Guarded for Issue {
+/// #   type By = Viewer;
+/// #   fn guard(by: &Viewer) -> Filter<Self> {
+/// #     Issue::TENANT.eq(by.tenant)
+/// #   }
+/// # }
+/// # fn main() -> Result<(), cribble::Rejection> {
+/// # let settings = Settings::new();
+/// # let gate = Gate::untrusted(&settings);
+/// let query = gate.check(Issue::ARCHIVED.eq(false))?.guard(&Viewer { tenant: 7 })?;
+/// let of = query.matcher()?;
+/// let rows = [(1, 7, false), (2, 7, true), (3, 8, false)];
+/// let rows = rows.map(|(id, tenant, archived)| Issue { id, tenant, archived });
+/// // the second is archived, and the guard keeps the third from this viewer
+/// assert!(rows.iter().filter(|row| of.matches(*row)).map(|row| row.id).eq([1]));
+/// # Ok(())
+/// # }
+/// ```
+pub struct Matcher<'q, E, A: Allocator = Global> {
+  /// `None`: the entity has no guard, or the query waives it.
+  guard: Option<Lookup<'q, A>>,
+  /// The scope, and then the filter.
+  asked: Vec<Lookup<'q, A>, A>,
+  keys: Option<Named<'q, A>>,
+  of: PhantomData<fn() -> E>,
+}
+
+impl<E, A: Allocator> fmt::Debug for Matcher<'_, E, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Matcher")
+      .field("guard", &self.guard)
+      .field("asked", &self.asked)
+      .field("keys", &self.keys.as_ref().map(|by| by.keys))
+      .finish()
+  }
+}
+
+impl<'q, E, A: Allocator + Clone> Matcher<'q, E, A> {
+  /// Asks for the guard before anything else, and refuses what it cannot tell from a row alone.
+  pub(crate) fn new(plan: &'q Plan<A>) -> Result<Self, Rejection> {
+    let alloc = plan.alloc();
+    let guard = match plan.guards().of(plan.meta())? {
+      Guard::By(tree) => Some(Lookup::new(plan, tree)?),
+      Guard::None | Guard::Waived(_) => None,
+    };
+    let (mut asked, mut keys) = (Vec::new_in(alloc), None);
+    for part in plan.parts()? {
+      match part {
+        // another entity's guard stands before rows that are not read here
+        Part::Guard(_) => {}
+        Part::Scope(tree) | Part::Filter(tree) => asked.give(Lookup::new(plan, tree)?)?,
+        Part::Keys(named) => keys = Some(Named::new(plan, named)?),
+        Part::Seek(_) => {
+          return Err(Rejection::NotYet(NotYetRejection::new("a page token")));
+        }
+        // neither says which rows are in the answer
+        Part::Order(_) | Part::With(_) => {}
+      }
+    }
+    Ok(Self {
+      guard,
+      asked,
+      keys,
+      of: PhantomData,
+    })
+  }
+
+  /// Whether that row is in the answer, were there no end to the page.
+  pub fn matches(&self, row: &impl Row<Of = E>) -> bool {
+    self.tells(row)
+  }
+
+  pub(crate) fn tells(&self, row: &dyn Row) -> bool {
+    let row = Cell::Row(row);
+    self.guard.as_ref().is_none_or(|by| by.holds(0, row))
+      && self.keys.as_ref().is_none_or(|by| by.has(row))
+      && self.asked.iter().all(|by| by.holds(0, row))
+  }
+}
+
+/// A tree, and what its tests look up.
+struct Lookup<'q, A: Allocator> {
+  tree: &'q Tree<A>,
+  /// Of each node, where its part of `all` begins.
+  from: Vec<u32, A>,
+  /// Of a list its operands or keys, by their places, the smallest first. Of a needle, for each of
+  /// its bytes how many before it are its own beginning.
+  all: Vec<u32, A>,
+}
+
+impl<A: Allocator> fmt::Debug for Lookup<'_, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.tree.fmt(f)
+  }
+}
+
+impl<'q, A: Allocator + Clone> Lookup<'q, A> {
+  fn new(plan: &'q Plan<A>, tree: &'q Tree<A>) -> Result<Self, Rejection> {
+    let alloc = plan.alloc();
+    let (mut from, mut all) = (Vec::new_in(alloc.clone()), Vec::new_in(alloc));
+    if tree.nodes().is_empty() {
+      // no node is never every row
+      return Err(Rejection::NoGuard(NoGuardRejection::new(plan.meta())));
+    }
+    from.room(tree.nodes().len())?;
+    for node in tree.nodes() {
+      from.push(all.len() as u32);
+      match node {
+        Node::Always | Node::Never | Node::And(_) | Node::Or(_) | Node::Each(_) => {}
+        Node::Related(related) => {
+          let field = plan.links()[usize::from(related.link())].path();
+          return Err(Rejection::NeedsRows(NeedsRowsRejection::new(field)));
+        }
+        Node::Keys(of) => sort(&mut all, tree.keys(of).len(), |a, b| {
+          tree.key(of, a).cmp(tree.key(of, b))
+        })?,
+        // it is about a place in an order, and a row alone does not say its value there
+        Node::Test(of) if matches!(of.subject(), Subject::Key(_)) => {
+          return Err(Rejection::NotYet(NotYetRejection::new("a page token")));
+        }
+        Node::Test(of) => match of.op() {
+          Op::In => sort(&mut all, tree.operands(of).len(), |a, b| {
+            tree.operand(of, a).cmp(tree.operand(of, b))
+          })?,
+          Op::Infix => {
+            if let ValueRef::Text(needle) = tree.operand(of, 0).get() {
+              repeats(&mut all, needle.as_bytes())?
+            }
+          }
+          Op::Null | Op::Range | Op::Suffix | Op::HasAll | Op::HasAny => {}
+          Op::Matches => {
+            return Err(Rejection::NotYet(NotYetRejection::new(
+              "a regular expression",
+            )));
+          }
+        },
+      }
+    }
+    Ok(Self { tree, from, all })
+  }
+}
+
+impl<A: Allocator> Lookup<'_, A> {
+  /// Whether the node at that place holds, of a row, of an element, or of how many there are.
+  fn holds(&self, at: usize, here: Cell<'_>) -> bool {
+    match &self.tree.nodes()[at] {
+      Node::Always => true,
+      Node::Never => false,
+      Node::And(_) => self.inside(at).all(|at| self.holds(at, here)),
+      Node::Or(_) => self.inside(at).any(|at| self.holds(at, here)),
+      Node::Test(test) => self.test(at, test, here),
+      Node::Keys(keys) => self.key(at, keys, here),
+      Node::Each(each) => self.each(at, each, here),
+      // no matcher has such a node
+      Node::Related(_) => false,
+    }
+  }
+
+  /// The nodes right inside that one.
+  fn inside(&self, at: usize) -> impl Iterator<Item = usize> {
+    let nodes = self.tree.nodes();
+    let end = at + 1 + nodes[at].len() as usize;
+    let within = move |at: usize| (at < end).then_some(at);
+    let next = move |at: &usize| within(at + 1 + nodes[*at].len() as usize);
+    core::iter::successors(within(at + 1), next)
+  }
+
+  /// Where the collection is null, neither the condition nor its `not` holds.
+  fn each(&self, at: usize, each: &Each, here: Cell<'_>) -> bool {
+    let mut n = 0;
+    let holds = match each.by() {
+      Quant::Any => here.each(each.at(), &mut |one| self.holds(at + 1, one)),
+      Quant::All => {
+        let fails = here.each(each.at(), &mut |one| !self.holds(at + 1, one));
+        fails.map(|fails| !fails)
+      }
+      Quant::Count => {
+        let all = here.each(each.at(), &mut |_| {
+          n += 1;
+          false
+        });
+        all.map(|_| self.holds(at + 1, Cell::Value(Number::int(n).into())))
+      }
+      // these are asked of a relation alone
+      Quant::Is | Quant::Found => None,
+    };
+    holds.is_some_and(|holds| holds != each.is_negated())
+  }
+
+  /// A null, and a value of another kind than the operand's, meet neither a test nor its `not`.
+  fn test(&self, at: usize, test: &Test, here: Cell<'_>) -> bool {
+    let cell = match test.subject() {
+      Subject::Member(way) => here.at(way),
+      Subject::Count => here,
+      // a key of an order: no matcher has such a test
+      Subject::Key(_) => return false,
+    };
+    let v = match (test.op(), cell) {
+      (Op::Null, cell) => return matches!(cell, Cell::Null) != test.is_negated(),
+      (_, Cell::Value(v)) => v,
+      _ => return false,
+    };
+    let (tree, folded) = (self.tree, test.is_folded());
+    let one = || tree.operand(test, 0).get();
+    let passes = match test.op() {
+      Op::In => compare(v, one(), folded).map(|_| {
+        let places = &self.all[self.from[at] as usize..][..tree.operands(test).len()];
+        let found = places.binary_search_by(|i| {
+          let one = tree.operand(test, *i).get();
+          // the order is that of the operands, and this asks how one stands to the value
+          compare(v, one, folded).map_or(Ordering::Less, Ordering::reverse)
+        });
+        found.is_ok()
+      }),
+      Op::Range => {
+        let (low, high) = tree.ends(test);
+        let within = |end, out: Ordering| match end {
+          Bound::Unbounded => Some(true),
+          Bound::Included(end) => compare(v, end, folded).map(|o| o != out),
+          Bound::Excluded(end) => compare(v, end, folded).map(|o| o == out.reverse()),
+        };
+        let (low, high) = (within(low, Ordering::Less), within(high, Ordering::Greater));
+        low.zip(high).map(|(low, high)| low && high)
+      }
+      Op::Infix => texts(v, one()).map(|(v, needle)| {
+        let repeats = &self.all[self.from[at] as usize..][..needle.len()];
+        has(v, needle, repeats, folded)
+      }),
+      Op::Suffix => texts(v, one()).map(|(v, needle)| {
+        let from = v.len().checked_sub(needle.len());
+        from.is_some_and(|from| read(&v[from..], folded).eq(needle.iter().copied()))
+      }),
+      Op::HasAll => limbs(v, one()).map(|mut both| both.all(|(v, mask)| v & mask == mask)),
+      Op::HasAny => limbs(v, one()).map(|mut both| both.any(|(v, mask)| v & mask != 0)),
+      Op::Null | Op::Matches => None,
+    };
+    passes.is_some_and(|passes| passes != test.is_negated())
+  }
+
+  /// Several members as one value. Where one of them is null, neither it nor its `not` holds.
+  fn key(&self, at: usize, keys: &Keys, here: Cell<'_>) -> bool {
+    let places = &self.all[self.from[at] as usize..][..self.tree.keys(keys).len()];
+    let members = self.tree.members(keys);
+    find(
+      places,
+      |i| self.tree.key(keys, i),
+      |part| here.at(members[part]),
+    )
+    .is_some_and(|found| found != keys.is_negated())
+  }
+}
+
+/// The rows that are named.
+struct Named<'q, A: Allocator> {
+  keys: &'q KeyList<A>,
+  /// The collection whose elements have the members, if one has. All parts of a key are met by one
+  /// element.
+  list: Option<Steps>,
+  /// The keys by their places, the smallest first.
+  all: Vec<u32, A>,
+}
+
+impl<'q, A: Allocator + Clone> Named<'q, A> {
+  fn new(plan: &'q Plan<A>, keys: &'q KeyList<A>) -> Result<Self, OutOfMemory> {
+    let mut all = Vec::new_in(plan.alloc());
+    sort(&mut all, keys.len(), |a, b| keys.key(a).cmp(keys.key(b)))?;
+    let first = keys.members().first();
+    let list = first.and_then(|at| collection(plan.meta(), *at));
+    Ok(Self {
+      keys,
+      list: list.map(|(list, _)| list),
+      all,
+    })
+  }
+}
+
+impl<A: Allocator> Named<'_, A> {
+  fn has(&self, row: Cell<'_>) -> bool {
+    let has = |here: Cell<'_>, from: usize| {
+      let cell = |part: usize| here.at(self.keys.members()[part].skip(from));
+      find(&self.all, |i| self.keys.key(i), cell) == Some(true)
+    };
+    match self.list {
+      None => has(row, 0),
+      Some(list) => row.each(list, &mut |one| has(one, list.len())) == Some(true),
+    }
+  }
+}
+
+/// Whether one of the keys is what stands there: `key` has a key by its place, and `cell` a part of
+/// the row's. `None`: a part is null, or of another kind than the keys'.
+fn find<'a, 'c, A: Allocator + 'a>(
+  places: &[u32],
+  key: impl Fn(u32) -> &'a [crate::operand::Operand<A>],
+  cell: impl Fn(usize) -> Cell<'c>,
+) -> Option<bool> {
+  let Some(first) = places.first() else {
+    return Some(false);
+  };
+  let part = |n: usize, by: ValueRef<'_>| match cell(n) {
+    Cell::Value(v) => v.partial_cmp(&by),
+    _ => None,
+  };
+  for (n, by) in key(*first).iter().enumerate() {
+    part(n, by.get())?;
+  }
+  let found = places.binary_search_by(|i| {
+    let mut parts = key(*i).iter().enumerate();
+    let differs = parts.find_map(|(n, by)| part(n, by.get()).filter(|o| o.is_ne()));
+    differs.map_or(Ordering::Equal, Ordering::reverse)
+  });
+  Some(found.is_ok())
+}
+
+/// Adds the places of so many things, the smallest thing first.
+fn sort<A: Allocator>(
+  all: &mut Vec<u32, A>,
+  n: usize,
+  by: impl Fn(u32, u32) -> Ordering,
+) -> Result<(), OutOfMemory> {
+  let from = all.len();
+  all.room(n)?;
+  all.extend(0..n as u32);
+  all[from..].sort_unstable_by(|a, b| by(*a, *b));
+  Ok(())
+}
+
+/// Adds for each byte of a needle how long a beginning of it ends there, itself left out: where a
+/// text stops to match, that much of it matches still, and no byte is read twice.
+fn repeats<A: Allocator>(all: &mut Vec<u32, A>, needle: &[u8]) -> Result<(), OutOfMemory> {
+  let from = all.len();
+  all.room(needle.len())?;
+  for i in 0..needle.len() {
+    let n = match i {
+      0 => 0,
+      _ => next(needle, &all[from..], all[from + i - 1] as usize, needle[i]),
+    };
+    all.push(n as u32)
+  }
+  Ok(())
+}
+
+/// How much of the needle matches after one byte more, where `n` of it matched before.
+fn next(needle: &[u8], repeats: &[u32], mut n: usize, byte: u8) -> usize {
+  while needle[n] != byte {
+    if n == 0 {
+      return 0;
+    }
+    n = repeats[n - 1] as usize
+  }
+  n + 1
+}
+
+fn has(v: &[u8], needle: &[u8], repeats: &[u32], folded: bool) -> bool {
+  let mut n = 0;
+  needle.is_empty()
+    || read(v, folded).any(|byte| {
+      n = next(needle, repeats, n, byte);
+      n == needle.len()
+    })
+}
+
+/// Bytes of a text, `A` to `Z` as `a` to `z` if it is folded.
+fn read(v: &[u8], folded: bool) -> impl Iterator<Item = u8> {
+  v.iter()
+    .map(move |b| if folded { b.to_ascii_lowercase() } else { *b })
+}
+
+/// How a value stands to an operand. `None`: they are of two kinds.
+fn compare(v: ValueRef<'_>, by: ValueRef<'_>, folded: bool) -> Option<Ordering> {
+  match texts(v, by) {
+    Some((v, by)) if folded => Some(read(v, true).cmp(by.iter().copied())),
+    _ => v.partial_cmp(&by),
+  }
+}
+
+fn texts<'a>(v: ValueRef<'a>, by: ValueRef<'a>) -> Option<(&'a [u8], &'a [u8])> {
+  match (v, by) {
+    (ValueRef::Text(v), ValueRef::Text(by)) => Some((v.as_bytes(), by.as_bytes())),
+    _ => None,
+  }
+}
+
+/// The limbs of two whole numbers side by side, and above them their signs: a number need not have a
+/// limb for its sign. `None`: one of them is no number, or has a scale.
+fn limbs<'a>(v: ValueRef<'a>, by: ValueRef<'a>) -> Option<impl Iterator<Item = (u64, u64)>> {
+  match (v, by) {
+    (ValueRef::Number(v), ValueRef::Number(by)) if v.scale() == 0 && by.scale() == 0 => {
+      let n = v.limbs().max(by.limbs());
+      Some((0..=n).map(move |i| (v.limb(i), by.limb(i))))
+    }
+    _ => None,
+  }
+}

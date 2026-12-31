@@ -188,6 +188,17 @@ impl<A: Allocator> Tree<A> {
     keys.map(|key| key.iter().map(Operand::get))
   }
 
+  /// One operand of a test, by its place among them.
+  pub(crate) fn operand(&self, of: &Test, i: u32) -> &Operand<A> {
+    &self.some(&of.operands)[i as usize]
+  }
+
+  /// One key of a set, by its place among them.
+  pub(crate) fn key(&self, of: &Keys, i: u32) -> &[Operand<A>] {
+    let parts = of.members.len();
+    &self.some(&of.operands)[i as usize * parts..][..parts]
+  }
+
   /// The members of such a test.
   pub fn members(&self, of: &Keys) -> &[Steps] {
     &self.members[of.members.start as usize..of.members.end as usize]
@@ -521,10 +532,14 @@ impl<A: Allocator> Plan<A> {
   /// Every part, each guard first. Whoever prints a statement, or makes a key for one, goes through
   /// this list and matches all of it, and so leaves none out.
   ///
-  /// It is an error, and no part is given, where a guard says nothing, as for [`Guards::of`].
+  /// It is an error, and no part is given, where a guard, the scope or the filter says nothing, as
+  /// for [`Guards::of`].
   pub fn parts(&self) -> Result<impl Iterator<Item = Part<'_, A>>, Rejection> {
     let entries = self.guards.entries.iter();
     entries.clone().try_for_each(|e| e.guard().map(drop))?;
+    if self.scope.nodes.is_empty() || self.filter.nodes.is_empty() {
+      return Err(Rejection::NoGuard(NoGuardRejection::new(self.meta)));
+    }
     let guards = entries.filter_map(|e| {
       // none is left out here: one that is an error has ended it above
       let guard = e.guard().ok()?;

@@ -74,6 +74,7 @@ fn a_relation_says_what_it_was_told() {
       "Label.alike -> many Label: Label.name=Label.name",
       "Label.notes! -> many Note: Label.id=Note.shift.start",
       "Label.spans -> many Label: Label.span=Label.span",
+      "Label.badges! <- many Badge: Badge.label_ids=Label.id",
       "Note.alike -> many Note: Note.state=Note.state Note.about=Note.about",
       "Note.as_deep -> many Note: Note.deep=Note.deep",
       // the same from the type that is not closed
