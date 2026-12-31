@@ -701,7 +701,7 @@ impl Form {
 
   fn measure(&self, len: usize) -> Result<(), Misfit> {
     match self.of.length.most() {
-      Some(n) if self.of.length.is_exact() && len as u64 != n.into() => {
+      Some(n) if self.of.length.is_exact() && len as u64 != u64::from(n) => {
         Err(Misfit::Length(LengthMisfit::new(n)))
       }
       Some(max) if len as u64 > max.into() => Err(Misfit::Long(LongMisfit::new(max))),
@@ -774,7 +774,7 @@ impl Form {
       (Storage::Text, Raw::Text(v)) => return Ok(Some(ValueRef::Text(v))),
       (Storage::Blob(of), Raw::Bytes(v)) => {
         return match of.length() {
-          Some(n) if v.len() as u64 != n.into() => Err(BadCell::Length),
+          Some(n) if v.len() as u64 != u64::from(n) => Err(BadCell::Length),
           _ => Ok(Some(ValueRef::Bytes(v))),
         };
       }

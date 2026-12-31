@@ -149,7 +149,7 @@ fn owes_no_length<'t>(column: &Column<'t>, mut values: impl Iterator<Item = Valu
   };
   values.all(|value| {
     let len = value.name().chars().map(char::len_utf8).sum::<usize>() as u64;
-    len == most.into() || (len < most.into() && !length.is_exact())
+    len == u64::from(most) || (len < u64::from(most) && !length.is_exact())
   })
 }
 

@@ -3,4 +3,5 @@
 
 pub mod cases;
 pub mod corpus;
+pub mod fuzz;
 pub mod memory;
