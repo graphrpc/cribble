@@ -1,6 +1,10 @@
 <div align="center">
 
-<img alt="cribble" src="https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.png" height="140">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.png">
+  <img alt="cribble" src="https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.png" height="140">
+</picture>
 
 <h1>cribble</h1>
 
