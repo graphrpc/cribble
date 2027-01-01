@@ -1996,3 +1996,570 @@ fn memory() {
   });
   assert!(right > 50 && wrong > 50, "{right} and {wrong}");
 }
+
+/// `like` refuses a mapping naming itself, even when it has other faults, and refuses a table name
+/// that belongs to another entity in the set.
+#[test]
+fn like_rejects_self_and_other_entity() {
+  let unknown = |set: Builder<Sqlite>| {
+    let faults = set.build().unwrap_err();
+    assert_eq!(faults.len(), 1, "{faults}");
+    let fault = faults.iter().next().unwrap();
+    assert!(fault.is_unknown(), "{fault}");
+    fault.to_string()
+  };
+
+  let self_clean = bare().with(plan(Table::new(PLANS)).like(PLANS));
+  assert_eq!(
+    unknown(self_clean),
+    "plan: `like` names plan, which is no other table of this entity in the set, or is itself like \
+     another"
+  );
+  // even when another fault is present, self-like must never cancel faults against itself
+  let self_with_fault = bare().with(Table::new(PLANS).like(PLANS));
+  assert_eq!(
+    unknown(self_with_fault),
+    "plan: `like` names plan, which is no other table of this entity in the set, or is itself like \
+     another"
+  );
+  let other_entity = builder()
+    .with(board(Table::new(BOARDS)))
+    .with(plan(Table::new(PLANS)).like(Name::<Plan>::new("board")));
+  assert_eq!(
+    unknown(other_entity),
+    "plan: `like` names board, which is no other table of this entity in the set, or is itself \
+     like another"
+  );
+}
+
+/// `reads` refuses a table name that exists in the set under a different entity.
+#[test]
+fn reads_rejects_other_entity_table() {
+  let self_wrong =
+    bare().with(Table::new(PLANS).reads(Plan::PROJECT, Name::<Project>::new("plan")));
+  let faults = self_wrong.build().unwrap_err();
+  assert_eq!(
+    faults.to_string(),
+    "plan: Plan.project: `reads` names plan, which is not in the set"
+  );
+
+  let other_wrong = bare()
+    .with(Table::new(Name::<Meter>::new("project")).stored(Meter::VALUE, Storage::I64))
+    .with(Table::new(PLANS).reads(Plan::PROJECT, PROJECTS));
+  let faults = other_wrong.build().unwrap_err();
+  assert_eq!(
+    faults.to_string(),
+    "plan: Plan.project: `reads` names project, which is not in the set"
+  );
+}
+
+/// A relation fails when the target table lacks a column that the relation compares.
+#[test]
+fn relation_fails_when_target_lacks_compared_column() {
+  let set = builder()
+    .with(told(planned(Table::new(ISSUES))))
+    .with(plan(Table::new(PLANS)).lacks(Plan::PROJECT_ID));
+  let faults = set.build().unwrap_err();
+  assert_eq!(
+    faults.to_string(),
+    "plan: Plan.project_id is lacked by this table, and Issue.plan compares it: `lacks` takes the \
+     relation out as well, and `reads` names another table for it"
+  );
+}
+
+/// Non-derived members of a set's composite element are part of its key and cannot be lacked;
+/// derived members are not part of the key.
+#[test]
+fn set_element_members_cannot_be_lacked() {
+  #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, cribble::Composite)]
+  struct Slot {
+    from: u8,
+    #[cribble(derived(from, until))]
+    hours: u8,
+    until: u8,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Roster {
+    #[cribble(key)]
+    id: i64,
+    slots: BTreeSet<Slot>,
+  }
+
+  let with = |slots: Elements<Slot>| {
+    bare()
+      .with(Table::new(Name::<Roster>::new("roster")).elements(Roster::SLOTS, slots))
+      .build()
+  };
+  let err = with(Elements::new().lacks(Slot::FROM)).unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "roster: Roster.slots.from: no table lacks its key, nor that of a collection its element"
+  );
+  let err = with(Elements::new().lacks(Slot::UNTIL)).unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "roster: Roster.slots.until: no table lacks its key, nor that of a collection its element"
+  );
+  assert!(with(Elements::new().lacks(Slot::HOURS)).is_ok());
+}
+
+/// A set whose element itself is nullable (`BTreeSet<Option<T>>`) is refused with `NullInSet`.
+#[test]
+fn nullable_set_element_is_refused() {
+  #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, cribble::Composite)]
+  struct Tag {
+    code: i64,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct ScalarSet {
+    #[cribble(key)]
+    id: i64,
+    items: BTreeSet<Option<i64>>,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct CompositeSet {
+    #[cribble(key)]
+    id: i64,
+    tags: BTreeSet<Option<Tag>>,
+  }
+
+  let err = bare()
+    .with(Table::new(Name::<ScalarSet>::new("scalar_set")))
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "scalar_set: ScalarSet.items can be null, and is a part of the key of a set's table: a list \
+     can have nulls"
+  );
+  let err = bare()
+    .with(Table::new(Name::<CompositeSet>::new("composite_set")))
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "composite_set: CompositeSet.tags can be null, and is a part of the key of a set's table: a \
+     list can have nulls"
+  );
+}
+
+/// `Builder::unchecked` clears form checks across all tables, presence columns, parent columns, and
+/// collection elements, without suppressing `values_checked`.
+#[test]
+fn builder_unchecked_clears_form_checks() {
+  let tables = all(Global).unchecked().build().unwrap();
+  let set = tables.set();
+  for table in set.tables() {
+    assert!(set.columns(table.columns()).iter().all(|c| !c.is_checked()));
+    for list in set.lists(table.lists()) {
+      assert!(set.columns(list.columns()).iter().all(|c| !c.is_checked()));
+    }
+  }
+
+  let tables = bare()
+    .unchecked()
+    .with(
+      plan(Table::new(PLANS))
+        .stored(Plan::AMOUNT, Storage::decimal(12, 2))
+        .values_checked(Plan::AMOUNT),
+    )
+    .build()
+    .unwrap();
+  let set = tables.set();
+  let amount = set
+    .column(set.tables()[0].columns(), Plan::AMOUNT.steps())
+    .unwrap();
+  assert!(!amount.is_checked());
+  assert!(amount.has_checked_values());
+
+  // colliding form-checked names no longer collide when all form checks are disabled
+  let long = Table::new(LOG)
+    .column(HTTPLogLine::OK, "the_length_of_the_name_of_column_157538")
+    .column(HTTPLogLine::SIZE, "the_length_of_the_name_of_column_296006");
+  assert!(bare().unchecked().with(long).build().is_ok());
+}
+
+/// A presence column inside a nullable composite is itself nullable and tells the outer composite's
+/// null, so the outer composite needs no presence word of its own. A derived member tells nothing
+/// of the composite's null.
+#[test]
+fn presence_inside_nullable_composite() {
+  #[derive(Clone, cribble::Composite)]
+  struct Inner {
+    text: Option<String>,
+  }
+
+  #[derive(Clone, cribble::Composite)]
+  struct Outer {
+    inner: Option<Inner>,
+    #[cribble(derived(inner))]
+    has_text: bool,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Boxed {
+    #[cribble(key)]
+    id: i64,
+    outer: Option<Outer>,
+  }
+
+  const BOXED: Name<Boxed> = Name::new("boxed");
+  let inner = Boxed::OUTER.then(Outer::INNER);
+
+  let tables = bare()
+    .with(Table::new(BOXED).presence(inner, "has_inner"))
+    .build()
+    .unwrap();
+  let set = tables.set();
+  let boxed = &set.tables()[0];
+  let presence = set
+    .columns(boxed.columns())
+    .iter()
+    .find(|c| c.role().is_presence())
+    .unwrap();
+  assert_eq!(set.name(presence.name()), "has_inner");
+  assert!(presence.is_nullable());
+  assert_eq!(presence.form().storage(), Storage::Bool);
+  assert!(presence.is_checked());
+  assert!(matches!(
+    set.absence(boxed, Boxed::OUTER.steps()),
+    Some(Absence::Within(col)) if set.name(col.name()) == "has_inner"
+  ));
+  assert!(matches!(
+    set.absence(boxed, inner.steps()),
+    Some(Absence::Presence(col)) if set.name(col.name()) == "has_inner"
+  ));
+
+  // without a presence word on `inner`, only `inner` is reported (not a second fault on `outer`)
+  let err = bare().with(Table::new(BOXED)).build().unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "boxed: Boxed.outer.inner can be null, and no column shows it: `presence` gives it one that \
+     does, and by `null_when_empty` it is null where nothing is in it, if this table has more of \
+     it than what is derived"
+  );
+
+  // adding a presence word on `outer` as well is idle because `has_inner` already tells it
+  let err = bare()
+    .with(
+      Table::new(BOXED)
+        .presence(inner, "has_inner")
+        .presence(Boxed::OUTER, "has_outer"),
+    )
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "boxed: Boxed.outer: `presence` says nothing here: it is never null, or a column shows it \
+     already"
+  );
+
+  // when `inner` is lacked, only the derived member remains: `null_when_empty` is refused and
+  // `presence` on `outer` is required (and non-nullable)
+  for table in [
+    Table::new(BOXED).lacks(inner),
+    Table::new(BOXED).lacks(inner).null_when_empty(Boxed::OUTER),
+  ] {
+    let err = bare().with(table).build().unwrap_err();
+    assert_eq!(
+      err.to_string(),
+      "boxed: Boxed.outer can be null, and no column shows it: `presence` gives it one that does, \
+       and by `null_when_empty` it is null where nothing is in it, if this table has more of it \
+       than what is derived"
+    );
+  }
+  let tables = bare()
+    .with(
+      Table::new(BOXED)
+        .lacks(inner)
+        .presence(Boxed::OUTER, "has_outer"),
+    )
+    .build()
+    .unwrap();
+  let set = tables.set();
+  let boxed = &set.tables()[0];
+  let outer_pres = set
+    .columns(boxed.columns())
+    .iter()
+    .find(|c| c.role().is_presence())
+    .unwrap();
+  assert_eq!(set.name(outer_pres.name()), "has_outer");
+  assert!(!outer_pres.is_nullable());
+  assert!(matches!(
+    set.absence(boxed, Boxed::OUTER.steps()),
+    Some(Absence::Presence(col)) if set.name(col.name()) == "has_outer"
+  ));
+}
+
+/// Two mappings sharing one collection's elements table cannot map distinct members or roles onto
+/// the same column name.
+#[test]
+fn shared_elements_table_rejects_aliased_members() {
+  #[derive(Clone, cribble::Composite)]
+  struct Flag {
+    text: Option<String>,
+  }
+
+  #[derive(Clone, cribble::Composite)]
+  struct Entry {
+    a: i64,
+    b: i64,
+    ok: bool,
+    flag: Option<Flag>,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Ledger {
+    #[cribble(key)]
+    id: i64,
+    rows: Vec<Entry>,
+  }
+
+  const LEDGER_A: Name<Ledger> = Name::new("ledger_a");
+  const LEDGER_B: Name<Ledger> = Name::new("ledger_b");
+  let a = Elements::new()
+    .table("entries")
+    .lacks(Entry::A)
+    .lacks(Entry::OK)
+    .lacks(Entry::FLAG)
+    .column(Entry::B, "x");
+  let b = Elements::new()
+    .table("entries")
+    .lacks(Entry::B)
+    .lacks(Entry::OK)
+    .lacks(Entry::FLAG)
+    .column(Entry::A, "x");
+  let err = bare()
+    .with(Table::new(LEDGER_A).elements(Ledger::ROWS, a))
+    .with(Table::new(LEDGER_B).elements(Ledger::ROWS, b))
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "ledger_b: Ledger.rows.a and ledger_a: Ledger.rows.b lie in one table, and the two do not say \
+     the same of a column"
+  );
+
+  // aliasing a presence column with a bool member of identical storage and checks is refused too
+  let pres = Elements::new()
+    .table("entries")
+    .lacks(Entry::A)
+    .lacks(Entry::B)
+    .lacks(Entry::OK)
+    .presence(Entry::FLAG, "x");
+  let member = Elements::new()
+    .table("entries")
+    .lacks(Entry::A)
+    .lacks(Entry::B)
+    .lacks(Entry::FLAG)
+    .column(Entry::OK, "x");
+  let err = bare()
+    .with(Table::new(LEDGER_A).elements(Ledger::ROWS, pres))
+    .with(Table::new(LEDGER_B).elements(Ledger::ROWS, member))
+    .build()
+    .unwrap_err();
+  assert_eq!(err.len(), 1, "{err}");
+  assert!(err.iter().all(|f| f.is_disagree()), "{err}");
+}
+
+/// `SameCheck` catches colliding constraint names between `values_checked` columns even when their
+/// storage forms have no form check.
+#[test]
+fn same_check_catches_values_checked_columns() {
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Bounded {
+    #[cribble(key)]
+    id: i64,
+    a: u32,
+    b: u32,
+  }
+
+  let table = || {
+    Table::new(Name::<Bounded>::new("bounded"))
+      .column(Bounded::A, "the_length_of_the_name_of_column_157538")
+      .column(Bounded::B, "the_length_of_the_name_of_column_296006")
+  };
+  let err = bare()
+    .with(
+      table()
+        .values_checked(Bounded::A)
+        .values_checked(Bounded::B),
+    )
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "bounded: Bounded.b and Bounded.a: the checks of the two columns would have one name, and \
+     another name of a column gives another"
+  );
+  assert!(
+    bare()
+      .with(table().values_checked(Bounded::A))
+      .build()
+      .is_ok()
+  );
+}
+
+/// `Table::large`, `Index::selective`, and relation words are recorded on the mapping and are not
+/// inherited through `Table::like`.
+#[test]
+fn large_selective_and_like_own_words() {
+  let base = Table::new(PLANS)
+    .large()
+    .index(Index::on(Plan::AMOUNT).selective())
+    .reads(Plan::PROJECT, PROJECTS)
+    .enforced(Plan::PROJECT)
+    .unindexed(Plan::PROJECT);
+  let copy = Table::new(OLD_PLANS)
+    .like(PLANS)
+    .reads(Plan::PROJECT, OLD_PROJECTS);
+  let tables = builder()
+    .with(project(Table::new(PROJECTS)))
+    .with(project(Table::new(OLD_PROJECTS)))
+    .with(base)
+    .with(copy)
+    .build()
+    .unwrap();
+  let set = tables.set();
+  let base = set.table(PLANS.raw(), Meta::of::<Plan>()).unwrap();
+  let copy = set.table(OLD_PLANS.raw(), Meta::of::<Plan>()).unwrap();
+  assert!(base.is_large());
+  assert!(!copy.is_large());
+  let text = shown(&tables);
+  assert!(text.contains("table plan large\n"), "{text}");
+  assert!(text.contains("table old_plan\n"), "{text}");
+
+  let base_indexes = set.indexes(base.indexes());
+  assert_eq!(base_indexes.len(), 1);
+  assert!(base_indexes[0].is_selective());
+  assert!(set.indexes(copy.indexes()).is_empty());
+
+  let base_end = set.end(base, Plan::PROJECT.steps()).unwrap();
+  assert!(base_end.is_enforced() && base_end.is_unindexed());
+  let copy_end = set.end(copy, Plan::PROJECT.steps()).unwrap();
+  assert!(!copy_end.is_enforced() && !copy_end.is_unindexed());
+
+  // `reads` is not inherited via `like`: omitting it on `copy` triggers `WhichTable`
+  let ambiguous = builder()
+    .with(project(Table::new(PROJECTS)))
+    .with(project(Table::new(OLD_PROJECTS)))
+    .with(Table::new(PLANS).reads(Plan::PROJECT, PROJECTS))
+    .with(Table::new(OLD_PLANS).like(PLANS))
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    ambiguous.to_string(),
+    "old_plan: Plan.project leads to Project, which several tables of the set hold: `reads` says \
+     which one"
+  );
+}
+
+/// `unindexed` on a backref whose collection elements lie only in a view is `OfView`; if a real
+/// table shares those elements, `unindexed` is accepted.
+#[test]
+fn unindexed_backref_into_view_collection() {
+  let issues = || {
+    told(Table::new(ISSUES))
+      .lacks(Issue::PROJECT)
+      .lacks(Issue::WATCHED)
+      .lacks(Issue::PARENT)
+      .lacks(Issue::PARTS)
+      .lacks(Issue::PLAN)
+      .lacks(Issue::HOME.to(Home::OWNER))
+  };
+  let err = builder()
+    .with(issues().unindexed(Issue::TIED))
+    .with(Table::view(BOARDS))
+    .build()
+    .unwrap_err();
+  assert_eq!(
+    err.to_string(),
+    "issue: Issue.tied: `unindexed` is about a table, and this lies in a view: say it of the table \
+     beneath"
+  );
+
+  // when a real table backs the same `board_ties` table, `unindexed` is allowed
+  let ok = builder()
+    .with(issues().reads(Issue::TIED, BOARDS).unindexed(Issue::TIED))
+    .with(Table::new(OLD_BOARDS))
+    .with(Table::view(BOARDS).like(OLD_BOARDS))
+    .build();
+  assert!(ok.is_ok(), "{ok:?}");
+}
+
+/// More than 32,767 columns within the 8-step depth limit is refused with `Endless`.
+#[test]
+fn more_than_most_columns_is_endless() {
+  macro_rules! eight_times {
+    ($($Eight:ident $One:ident)*) => {$(
+      #[derive(Clone, cribble::Composite)]
+      struct $Eight {
+        c0: $One,
+        c1: $One,
+        c2: $One,
+        c3: $One,
+        c4: $One,
+        c5: $One,
+        c6: $One,
+        c7: $One,
+      }
+    )*};
+  }
+  eight_times!(N8 i64 N64 N8 N512 N64 N4096 N512 N32768 N4096);
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Wide {
+    #[cribble(key)]
+    id: i64,
+    cols: N32768,
+  }
+
+  let err = bare()
+    .with(Table::new(Name::<Wide>::new("wide")))
+    .build()
+    .unwrap_err();
+  assert_eq!(err.len(), 1, "{err}");
+  assert!(err.iter().all(|f| f.is_endless()), "{err}");
+}
+
+/// A `like` mapping that repeats a faulty `Elements::{table, parent}` word reports its own fault,
+/// and a view with `enforced` or `unindexed` on a relation reports a single `OfView` fault.
+#[test]
+fn like_keeps_own_elements_name_fault_and_view_relation_words_told_once() {
+  let base =
+    issue(told(Table::new(ISSUES))).elements(Issue::TAGS, Elements::new().table("issue_watches"));
+  let copy = Table::view(OPEN)
+    .like(ISSUES)
+    .elements(Issue::TAGS, Elements::new().table("issue_watches"));
+  let err = builder().with(base).with(copy).build().unwrap_err();
+  assert_eq!(err.len(), 2, "{err}");
+  assert!(err.iter().all(|f| f.is_same_table()), "{err}");
+
+  for (plans, word) in [
+    (Table::view(PLANS).enforced(Plan::PROJECT), "enforced"),
+    (Table::view(PLANS).unindexed(Plan::PROJECT), "unindexed"),
+  ] {
+    let err = builder()
+      .with(project(Table::new(PROJECTS)))
+      .with(plans)
+      .build()
+      .unwrap_err();
+    assert_eq!(
+      err.to_string(),
+      format!(
+        "plan: Plan.project: `{word}` is about a table, and this lies in a view: say it of the \
+         table beneath"
+      )
+    );
+  }
+}
