@@ -104,7 +104,8 @@ impl<D: Dialect, A: Allocator + Clone> Tables<D, A> {
   /// `Person::PHONES`. For an element without members it is `Issue::TAGS.item()` of `Issue::TAGS`.
   ///
   /// The columns with the key of its row take what [`encode`](Self::encode) gives for that row. Its
-  /// place in a list is any integer, and a column that says whether something is there has 0 or 1.
+  /// place in a list is any integer. A column that says whether something is there has 0 or 1, and a
+  /// null where what is around that is not there.
   pub fn encode_element<
     'v,
     E: Entity,

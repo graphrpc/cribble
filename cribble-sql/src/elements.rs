@@ -164,14 +164,17 @@ impl<C, A: Allocator + Clone> Elements<C, A> {
   }
 
   /// A composite in the element, or the element itself, has a column that says whether it is there:
-  /// 0 or 1.
+  /// 0 or 1. Where what is around it is not there, the column is null.
   #[must_use]
   pub fn presence<T, N: Stored>(mut self, member: Path<C, T, N>, column: &'static str) -> Self {
     self.raw.words.say(member.steps(), Said::Presence(column));
     self
   }
 
-  /// A composite in the element, or the element itself, is null where nothing is in it.
+  /// A composite in the element, or the element itself, is null where nothing is in it, as
+  /// [`Table::null_when_empty`] says.
+  ///
+  /// [`Table::null_when_empty`]: crate::Table::null_when_empty
   #[must_use]
   pub fn null_when_empty<T, N: Stored>(mut self, member: Path<C, T, N>) -> Self {
     self.raw.words.say(member.steps(), Said::NullWhenEmpty);

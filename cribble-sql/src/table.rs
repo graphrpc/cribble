@@ -207,18 +207,23 @@ impl<E: Entity, A: Allocator + Clone> Table<E, A> {
     self.say(member.steps(), Said::Stored(form))
   }
 
-  /// A composite or a collection has a column that says whether it is there: 0 or 1. It is for a null
-  /// that no other column shows: that of an `Option<Vec<_>>`, or of a composite whose members can all
-  /// be null.
+  /// A composite or a collection has a column that says whether it is there: 0 or 1. Where what is
+  /// around it is not there, the column is null.
   ///
-  /// A row that says 0 and has a value there all the same is an error when it is read.
+  /// It is for a null that no other column shows: that of an `Option<Vec<_>>`, or of a composite whose
+  /// members can all be null. A `derived` member shows none, since the database may fill its column
+  /// also where the composite is not there.
+  ///
+  /// A row that says 0 and has a value there all the same, other than a derived member's, is an error
+  /// when it is read.
   #[must_use]
   pub fn presence<T, N: Stored>(self, member: Path<E, T, N>, column: &'static str) -> Self {
     self.say(member.steps(), Said::Presence(column))
   }
 
-  /// A composite or a collection is null where nothing is in it. One that is there and empty comes
-  /// back as a null then.
+  /// A composite or a collection is null where nothing is in it, whatever its derived members hold.
+  /// One that is there and empty comes back as a null then. A composite of which this table has
+  /// nothing but derived members needs [`presence`](Self::presence).
   #[must_use]
   pub fn null_when_empty<T, N: Stored>(self, member: Path<E, T, N>) -> Self {
     self.say(member.steps(), Said::NullWhenEmpty)

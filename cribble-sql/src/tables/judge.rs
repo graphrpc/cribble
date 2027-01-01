@@ -34,6 +34,17 @@ const MOST_COLUMNS: usize = 32_767;
 
 type Done<T = ()> = Result<T, OutOfMemory>;
 
+/// How far what a table has of a value tells that it is null.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Told {
+  /// It has nothing of it, or derived members alone.
+  Nothing,
+  /// What it has can be null or empty also where the value is there.
+  Partly,
+  /// A column of it is null only where the value is.
+  Wholly,
+}
+
 /// The rows of a set, or everything that is wrong with it.
 pub(super) fn judge<A: Allocator + Clone>(
   engine: Engine,
@@ -510,16 +521,16 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     self.set.tables.give(mapped)
   }
 
-  /// The columns of a type's members. It says whether one of them is null only where the whole is, and
-  /// so tells a null of that.
+  /// The columns of a type's members, and how far they tell a null of the whole. A derived member has
+  /// a column too, and tells nothing of it, here as in [`Set::absence`].
   fn members(
     &mut self,
     walk: &Walk<'s, A>,
     of: &'static Meta,
     at: Steps,
     nullable: bool,
-  ) -> Done<bool> {
-    let mut tells = false;
+  ) -> Done<Told> {
+    let mut told = Told::Nothing;
     for (n, m) in (0..).zip(of.members()) {
       let next = join(at, Steps::one(Hop::Member(n)));
       let is_long = self.set.columns.len() - walk.first >= MOST_COLUMNS;
@@ -527,7 +538,10 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
         return self.end_here(walk, at);
       };
       if walk.has(next) {
-        tells |= self.member(walk, m, next, nullable)?
+        let by_this = self.member(walk, m, next, nullable)?;
+        if m.derived().is_empty() {
+          told = told.max(by_this)
+        }
       }
     }
     // the words of a relation stand with the table's own, also where an element has it
@@ -550,17 +564,17 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
         })?
       }
     }
-    Ok(tells)
+    Ok(told)
   }
 
   /// Told once for a table: what is in itself comes to this at every turn.
-  fn end_here(&mut self, walk: &Walk<'s, A>, at: Steps) -> Done<bool> {
+  fn end_here(&mut self, walk: &Walk<'s, A>, at: Steps) -> Done<Told> {
     if !self.endless {
       let place = self.place(walk.table, walk.whole(at));
       self.tell(walk.table, Fault::Endless(place))?;
       self.endless = true
     }
-    Ok(true)
+    Ok(Told::Wholly)
   }
 
   fn member(
@@ -569,20 +583,24 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     m: &'static MemberMeta,
     at: Steps,
     nullable: bool,
-  ) -> Done<bool> {
+  ) -> Done<Told> {
     let own = m.is_nullable();
     if m.list().is_no() {
       return match m.inside() {
         Some(inside) => self.whole(walk, inside, at, own, nullable),
-        None => self.scalar(walk, m, at, nullable || own).map(|()| !own),
+        None => {
+          self.scalar(walk, m, at, nullable || own)?;
+          Ok(if own { Told::Partly } else { Told::Wholly })
+        }
       };
     }
     if walk.list.is_some() {
       let place = self.place(walk.table, walk.whole(at));
       self.tell(walk.table, Fault::Nested(place))?;
-      return Ok(false);
+      return Ok(Told::Partly);
     }
-    let tells = self.presence(walk, at, own, false, nullable, self.set.columns.len())?;
+    let first = self.set.columns.len();
+    let told = self.presence(walk, at, own, Told::Partly, nullable, first)?;
     self.set.lists.give(ListTable {
       of: walk.table,
       at,
@@ -594,7 +612,7 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
       indexes: Span::default(),
       unindexed: false,
     })?;
-    Ok(tells)
+    Ok(told)
   }
 
   /// A composite: the columns of its members, and one for its own null where none of them tells it.
@@ -605,26 +623,27 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
     at: Steps,
     own: bool,
     nullable: bool,
-  ) -> Done<bool> {
+  ) -> Done<Told> {
     let first = self.set.columns.len();
-    let tells = self.members(walk, inside, at, nullable || own)?;
-    let has = self.presence(walk, at, own, tells, nullable, first)?;
-    Ok(if own { has } else { tells })
+    let told = self.members(walk, inside, at, nullable || own)?;
+    self.presence(walk, at, own, told, nullable, first)
   }
 
-  /// How the null of a composite or a collection is told, if it has one that no other column tells.
-  /// Its column stands before those of what is in it, at `first`.
+  /// How the null of a composite or a collection is told, if it has one that what is in it does not
+  /// tell. Its column stands before those of what is in it, at `first`. It answers how far this tells
+  /// the null of what is around it.
   fn presence(
     &mut self,
     walk: &Walk<'s, A>,
     at: Steps,
     own: bool,
-    is_told: bool,
+    told: Told,
     nullable: bool,
     first: usize,
-  ) -> Done<bool> {
-    if !own || is_told {
-      return self.idle(walk, at, Word::Presence).map(|()| false);
+  ) -> Done<Told> {
+    if !own || told == Told::Wholly {
+      self.idle(walk, at, Word::Presence)?;
+      return Ok(if own { Told::Partly } else { told });
     }
     match walk.find(at, Word::Presence) {
       Some(Said::Presence(name)) => {
@@ -639,13 +658,14 @@ impl<'s, A: Allocator + Clone> Judge<'s, A> {
           values_checked: false,
         };
         self.set.columns.insert(first, column);
-        Ok(true)
+        Ok(Told::Wholly)
       }
-      Some(_) => Ok(false),
-      None => {
+      // `null_when_empty`, and there is something that can be empty
+      Some(_) if told == Told::Partly => Ok(Told::Partly),
+      _ => {
         let place = self.place(walk.table, walk.whole(at));
         self.tell(walk.table, Fault::NoPresence(place))?;
-        Ok(true)
+        Ok(Told::Wholly)
       }
     }
   }

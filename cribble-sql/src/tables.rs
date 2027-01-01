@@ -17,10 +17,12 @@ use std::{
 };
 use vitrina::View;
 
+mod absence;
 mod judge;
 #[cfg(test)]
 mod tests;
 
+pub use absence::{Absence, Columns};
 pub(crate) use judge::{inside, leaves, member, step};
 
 /// The mappings of a service, before they are held against one another. [`Tables::builder`] makes it.
