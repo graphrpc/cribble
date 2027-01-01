@@ -1,7 +1,10 @@
 //! Every codec over the shared values: what a type takes it gives back, and what it cannot hold
 //! is refused by the same rule in every form.
 
-use cribble::{BadValue, Blob, Fit, Holds, Lift, Nanos, NumberBuf, Scalar, ValueRef, stored};
+use cribble::{
+  BadValue, Blob, Fit, Holds, HoldsForm, Lift, Nanos, NumberBuf, Scalar, ValueRef,
+  stored::{self, StoredError},
+};
 use cribble_testkit::corpus;
 use packvec::{Bytes, Utf8Bytes};
 
@@ -73,18 +76,45 @@ fn stored_bytes_sort_as_their_numbers_and_read_back() {
   ];
   for holds in types {
     let mut written = Vec::new();
-    for number in numbers() {
+    for (text, number) in corpus::NUMBERS.iter().zip(numbers()) {
       let Fit::Exact(kept) = number.as_number().fit(holds).unwrap() else {
         continue;
       };
-      let mut bytes = vec![0; stored::len(holds).unwrap()];
-      if stored::write(kept.as_number(), holds, &mut bytes).is_ok() {
-        assert_eq!(
-          stored::read(&bytes, holds).unwrap(),
-          number.as_number(),
-          "{holds:?}"
-        );
-        written.push((bytes, number));
+      let within_digits = match holds.form() {
+        HoldsForm::Decimal(dec) => match dec.digits() {
+          Some(digits) => {
+            let abs = text.strip_prefix('-').unwrap_or(text);
+            let int = abs
+              .split_once('.')
+              .map_or(abs, |(int, _)| int)
+              .trim_start_matches('0');
+            int.is_empty() || int.len() + usize::from(dec.scale()) <= digits as usize
+          }
+          None => true,
+        },
+        _ => true,
+      };
+      let len = stored::len(holds).unwrap();
+      let mut bytes = vec![0; len];
+      match stored::write(kept.as_number(), holds, &mut bytes) {
+        Ok(n) => {
+          assert!(within_digits, "{holds:?}: {text} should be out of range");
+          assert_eq!(n, len, "{holds:?}: {text}");
+          assert_eq!(
+            stored::read(&bytes, holds).unwrap(),
+            number.as_number(),
+            "{holds:?}: {text}"
+          );
+          written.push((bytes, number));
+        }
+        Err(StoredError::Range) => {
+          assert!(
+            !within_digits,
+            "{holds:?}: {text} should fit in stored bytes"
+          );
+          assert!(bytes.iter().all(|&b| b == 0), "{holds:?}: {text}");
+        }
+        Err(why) => panic!("{holds:?}: {text}: unexpected {why:?}"),
       }
     }
     assert!(written.len() > 5, "{holds:?}: {}", written.len());
