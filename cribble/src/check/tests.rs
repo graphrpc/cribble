@@ -1019,3 +1019,55 @@ fn beyond_checks_both_cell_and_each_at_first_undeclared_number() {
     Ok(())
   );
 }
+
+/// A list that may be missing.
+mod maybe {
+  use crate::{fixture::entities::*, guard::*, path::*, *};
+  use std::vec::Vec;
+
+  members!(Box: Ready {
+    0 ID id: i64 => i64, Never;
+    1 IDS ids: Option<Vec<i64>> => List<i64>, Maybe;
+  } []);
+  keyed!(Box, i64, (ID: i64));
+}
+
+/// The list is missing by its cell, and shows an element.
+struct Ghost(Loop);
+
+impl Row for Ghost {
+  type Of = maybe::Box;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    if member == 0 { number() } else { Cell::Null }
+  }
+
+  fn each(&self, member: u16, f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    Listed::<maybe::Box>::new(&[1], self.0).each(member, f)
+  }
+}
+
+#[test]
+fn a_loop_that_breaks_its_word_is_found() {
+  let fault = |said: Result<(), RowError>| said.map_err(|e| (e.name(), e.fault()));
+  for how in Loop::ALL {
+    let want = match how {
+      Loop::Right => Ok(()),
+      // the cell says that there is a collection
+      how if how.is_none() => Err((Some("ids"), RowFault::Kind)),
+      _ => Err((Some("ids"), RowFault::Each)),
+    };
+    let row = Listed::<maybe::Box>::new(&[1, 2], how);
+    assert_eq!(fault(check_row(&row)), want, "{how:?}")
+  }
+  // without an element there is nothing to stop
+  let none = |how| fault(check_row(&Listed::<maybe::Box>::new(&[], how)));
+  assert_eq!(none(Loop::Right), Ok(()));
+  assert_eq!(none(Loop::True), Err((Some("ids"), RowFault::Each)));
+  for how in [Loop::OnNone, Loop::StopNone] {
+    assert_eq!(
+      fault(check_row(&Ghost(how))),
+      Err((Some("ids"), RowFault::Each))
+    )
+  }
+}

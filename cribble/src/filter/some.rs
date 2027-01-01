@@ -309,6 +309,7 @@ impl Some_<'_> {
         ValueRef::Number(Number::int(self.roll(most) as i128))
       }
       KindName::Float => ValueRef::Float(self.roll(5) as f64 / 2.0),
+      KindName::Bool => ValueRef::Bool(self.roll(2) == 0),
       KindName::Text => match m.and_then(|m| m.values()) {
         Some(of) => ValueRef::Text(of.values()[self.roll(of.values().len())].name()),
         None => ValueRef::Text(TEXTS[self.roll(TEXTS.len())]),

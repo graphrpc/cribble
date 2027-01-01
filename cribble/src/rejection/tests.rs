@@ -176,6 +176,10 @@ fn a_refusal_names_the_member_and_the_way_out() {
       "the rows of `Issue.title` are needed, and are not here",
     ),
     (
+      Rejection::Unpaired(UnpairedRejection { field }),
+      "the two sides of `Issue.title` do not match: a path in it says another type than its member has, or it is the relation of another type",
+    ),
+    (
       Rejection::NotOne(NotOneRejection { field }),
       "`Issue.title` leads to many values, and one is wanted: ask through `any`, `all` or `count`",
     ),
