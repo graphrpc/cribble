@@ -9,8 +9,10 @@ description = "What cribble's crates are tested with."
 publish = false
 
 [dependencies]
-cribble = { workspace = true, features = ["derive", "std"] }
+cribble = { workspace = true, features = ["derive", "serde_1", "std"] }
 packvec = { workspace = true, features = ["std"] }
+serde_1 = { workspace = true, features = ["std"] }
+serde_json = { workspace = true }
 vitrina = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
