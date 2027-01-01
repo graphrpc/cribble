@@ -2,11 +2,11 @@
 //! read like any other, and `generated.rs` uses them.
 //! `CRIBBLE_BLESS=1 cargo test -p cribble-testkit --test generator` writes them anew.
 
-use cribble_codegen::{members, scalar_enum, scalar_newtype};
+use cribble_codegen::{filter_input, members, scalar_enum, scalar_newtype};
 use cribble_model::{
-  Access, AllocatorParam, BackTie, CatchAll, EnumModel, EnumValue, Flag, Guarding, JoinTie, Member,
-  MethodsAccess, Model, NewtypeModel, NullPlace, Ops, Options, Pair, PolicyWord, ReferenceTie,
-  ReferencesTie, Relation, Store, Tie, Words,
+  Access, AllocatorParam, AskedAs, BackTie, CatchAll, EnumModel, EnumValue, Flag, Guarding,
+  JoinTie, Member, MethodsAccess, Model, NewtypeModel, NullPlace, Ops, Options, Pair, Place,
+  PolicyWord, ReferenceTie, ReferencesTie, Relation, Shape, Store, Tie, Words, filter_model,
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::{env, fs, path::Path};
@@ -115,6 +115,21 @@ fn rows() -> TokenStream {
   let all = [project, issue, stay, note];
   let all = all.iter().map(|m| members(m, &options).unwrap());
   all.map(TokenStream::from).collect()
+}
+
+fn filters() -> TokenStream {
+  let issue = Model::entity("Issue", "crate::memory_rows", &["id"], Guarding::Unguarded)
+    .with_members(vec![
+      Member::new("id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+      Member::new("title", "::packvec::Utf8Bytes<A>")
+        .with_asked(AskedAs::new("String", Shape::One(Ops::Textual))),
+    ])
+    .with_allocator(AllocatorParam::new("A", "::std::alloc::Global"));
+  let options = Options::new().with_constants(Place::OnType);
+  let row = members(&issue, &options).unwrap();
+  let filter = filter_model(&issue, &options).unwrap().unwrap();
+  let filter = filter_input(&filter, &options).unwrap();
+  [row, filter].into_iter().map(TokenStream::from).collect()
 }
 
 /// Each input that cribble ships, made of nothing and filled by the names of its fields. A decoder
@@ -232,6 +247,7 @@ fn the_file_is_what_the_models_give() {
   for (name, items) in [
     ("scalars.rs", scalars()),
     ("rows.rs", rows()),
+    ("filters.rs", filters()),
     ("setters.rs", setters()),
   ] {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))

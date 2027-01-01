@@ -334,4 +334,10 @@ fn a_pick_says_its_variant() {
   assert_eq!(skipped.clone().try_unwrap_scalar(), Err(skipped.clone()));
   assert_eq!(skipped.unwrap_skipped(), Skip::Unsaid);
   assert_eq!(scalar.clone().try_unwrap_own(), Err(scalar));
+  let flag = Pick::Flag;
+  let list = Pick::List(Box::new(Pick::Own("IssueFilter".into())));
+  assert!(flag.is_flag() && list.is_list());
+  assert_eq!(flag.to_string(), "bool");
+  assert_eq!(list.to_string(), "[IssueFilter]");
+  assert_eq!(*list.unwrap_list(), Pick::Own("IssueFilter".into()));
 }

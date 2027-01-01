@@ -1,10 +1,13 @@
 //! Items that a generator wrote, for types that stand elsewhere in its crate: `generator.rs` makes them.
 
 use cribble::{
-  Borrows, Cell, Filter, GuardIn, Holds, Length, LiftIn, Memory, Meta, Number, Row, Scalar,
-  ValueRef, check_row,
+  Borrows, Cell, Filter, FilterInput, Gate, GuardIn, Holds, Length, LiftIn, Memory, Meta, Number,
+  Path, Row, Scalar, Settings, ValueRef, check_row,
+  input::{Ordered, Presence, Textual},
+  read::Reader,
 };
 use cribble_testkit::memory::Metered;
+use std::alloc::{Allocator, Global};
 
 mod rows {
   use packvec::Utf8Bytes;
@@ -80,6 +83,26 @@ mod rows {
   }
 }
 
+mod memory_rows {
+  use cribble::input::{Ordered, Presence, Textual};
+  use packvec::Utf8Bytes;
+  use std::alloc::{Allocator, Global};
+
+  pub struct Issue<A: Allocator = Global> {
+    pub id: i64,
+    pub title: Utf8Bytes<A>,
+  }
+
+  #[derive(Clone, Default)]
+  pub struct IssueFilter {
+    pub and: Presence<Vec<IssueFilter>>,
+    pub or: Presence<Vec<IssueFilter>>,
+    pub not: Presence<Box<IssueFilter>>,
+    pub id: Presence<Ordered<i64>>,
+    pub title: Presence<Textual<String>>,
+  }
+}
+
 /// A row is seen by whoever asks for its project.
 impl GuardIn for rows::Issue {
   type By = i64;
@@ -94,6 +117,7 @@ impl GuardIn for rows::Issue {
 mod generated {
   include!("generated/scalars.rs");
   include!("generated/rows.rs");
+  include!("generated/filters.rs");
 }
 
 mod setters {
@@ -206,4 +230,162 @@ fn the_rows_are_whole() {
   let of_the_web = IssueFields::PROJECT.is(ProjectFields::NAME.borrowed().eq("web"));
   let _: Filter<Issue> = IssueFields::PARENT.is(of_the_web);
   let _: Filter<Issue> = IssueFields::PARTS.any(IssueFields::STAY.then(StayFields::END).gt(3));
+}
+
+#[test]
+fn a_model_filter_for_a_generic_memory_entity_matches_a_hand_written_one() {
+  use memory_rows::{Issue, IssueFilter};
+  use packvec::Utf8Bytes;
+
+  #[derive(Clone, Default)]
+  struct HandIssueFilter {
+    and: Presence<Vec<HandIssueFilter>>,
+    or: Presence<Vec<HandIssueFilter>>,
+    not: Presence<Box<HandIssueFilter>>,
+    id: Presence<Ordered<i64>>,
+    title: Presence<Textual<String>>,
+  }
+
+  impl FilterInput for HandIssueFilter {
+    type Of = Issue;
+
+    fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Issue, A>) {
+      r.and(&self.and);
+      r.or(&self.or);
+      r.not(&self.not);
+      r.member(Issue::ID, &self.id);
+      r.member(Issue::TITLE, &self.title);
+    }
+  }
+
+  fn map_presence<T, U>(p: &Presence<T>, f: impl FnOnce(&T) -> U) -> Presence<U> {
+    match p {
+      Presence::Absent => Presence::Absent,
+      Presence::Null => Presence::Null,
+      Presence::Value(v) => Presence::Value(f(v)),
+    }
+  }
+
+  fn hand_issue(f: &IssueFilter) -> HandIssueFilter {
+    HandIssueFilter {
+      and: map_presence(&f.and, |v| v.iter().map(hand_issue).collect()),
+      or: map_presence(&f.or, |v| v.iter().map(hand_issue).collect()),
+      not: map_presence(&f.not, |v| Box::new(hand_issue(v))),
+      id: f.id.clone(),
+      title: f.title.clone(),
+    }
+  }
+
+  fn match_ids<A: Allocator>(rows: &[Issue<A>], filter: &impl FilterInput<Of = Issue>) -> Vec<i64> {
+    let settings = Settings::new();
+    let gate = Gate::untrusted(&settings);
+    let checked = gate.check(gate.read(filter)).unwrap();
+    let matcher = checked.matcher().unwrap();
+    rows
+      .iter()
+      .filter(|row| matcher.matches(*row))
+      .map(|row| row.id)
+      .collect()
+  }
+
+  let id_path: Path<Issue, i64> = Issue::ID;
+  assert_eq!(id_path.steps(), Issue::ID.steps());
+
+  let titles = [
+    "a long title stored outside the inline handle for alpha",
+    "a long title stored outside the inline handle for beta",
+    "a long title stored outside the inline handle for alpha two",
+    "short",
+  ];
+  let global_rows: Vec<Issue> = titles
+    .iter()
+    .enumerate()
+    .map(|(i, t)| Issue {
+      id: (i + 1) as i64,
+      title: Utf8Bytes::lift_in(ValueRef::Text(t), &Global).unwrap(),
+    })
+    .collect();
+
+  let memory = Metered::granting_all();
+  let metered_rows: Vec<Issue<&Metered>> = titles
+    .iter()
+    .enumerate()
+    .map(|(i, t)| Issue {
+      id: (i + 1) as i64,
+      title: <Utf8Bytes<&Metered>>::lift_in(ValueRef::Text(t), &&memory).unwrap(),
+    })
+    .collect();
+  assert!(memory.held() > 0);
+
+  let filters = [
+    IssueFilter::default(),
+    IssueFilter {
+      id: Ordered::default().with_gt(1).into(),
+      ..IssueFilter::default()
+    },
+    IssueFilter {
+      title: Textual::default()
+        .with_contains(Utf8Bytes::from("alpha"))
+        .into(),
+      ..IssueFilter::default()
+    },
+    IssueFilter {
+      and: Presence::Value(vec![
+        IssueFilter {
+          id: Ordered::default().with_le(3).into(),
+          ..IssueFilter::default()
+        },
+        IssueFilter {
+          title: Textual::default()
+            .with_contains(Utf8Bytes::from("alpha"))
+            .into(),
+          ..IssueFilter::default()
+        },
+      ]),
+      ..IssueFilter::default()
+    },
+    IssueFilter {
+      or: Presence::Value(vec![
+        IssueFilter {
+          id: Ordered::default().with_eq(2).into(),
+          ..IssueFilter::default()
+        },
+        IssueFilter {
+          title: Textual::default().with_eq(String::from("short")).into(),
+          ..IssueFilter::default()
+        },
+      ]),
+      ..IssueFilter::default()
+    },
+    IssueFilter {
+      not: Presence::Value(Box::new(IssueFilter {
+        title: Textual::default()
+          .with_contains(Utf8Bytes::from("alpha"))
+          .into(),
+        ..IssueFilter::default()
+      })),
+      ..IssueFilter::default()
+    },
+  ];
+  let expected: [&[i64]; 6] = [
+    &[1, 2, 3, 4],
+    &[2, 3, 4],
+    &[1, 3],
+    &[1, 3],
+    &[2, 4],
+    &[2, 4],
+  ];
+
+  for (filter, want) in filters.iter().zip(expected) {
+    let hand = hand_issue(filter);
+    let model_global = match_ids(&global_rows, filter);
+    let hand_global = match_ids(&global_rows, &hand);
+    assert_eq!(model_global, hand_global);
+    assert_eq!(model_global, want);
+
+    let model_metered = match_ids(&metered_rows, filter);
+    let hand_metered = match_ids(&metered_rows, &hand);
+    assert_eq!(model_metered, hand_metered);
+    assert_eq!(model_metered, want);
+  }
 }
