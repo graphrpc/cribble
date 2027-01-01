@@ -1194,6 +1194,34 @@ fn a_type_is_held_to_its_ends() {
   }
 }
 
+/// `setting/encoding` is reported on a non-UTF-8 database only when the table or view has a `TEXT`
+/// column.
+#[test]
+fn encoding_only_for_text_columns() {
+  let db = Connection::open_in_memory().unwrap();
+  run(
+    &db,
+    "PRAGMA encoding = 'UTF-16le';
+     CREATE TABLE nums (id INTEGER PRIMARY KEY, n REAL NOT NULL);
+     CREATE VIEW v_nums AS SELECT id, n FROM nums;
+     CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+     CREATE VIEW v_notes AS SELECT id, body FROM notes;",
+  );
+  let nums = Table::of("nums", &[("id", "i64"), ("n", "f64")]);
+  assert_eq!(told(&db, &nums), [[""; 4]; 0]);
+
+  let mut v_nums = Table::of("v_nums", &[("id", "i64"), ("n", "f64")]);
+  v_nums.is_view = true;
+  assert_eq!(told(&db, &v_nums), [[""; 4]; 0]);
+
+  let mut v_notes = Table::of("v_notes", &[("id", "i64"), ("body", "text")]);
+  v_notes.is_view = true;
+  assert_eq!(
+    told(&db, &v_notes),
+    [["setting", "encoding", "UTF-8", "UTF-16le"]]
+  );
+}
+
 /// The same on another SQLite, whose shell `CRIBBLE_SQLITE3` names: what cribble writes runs there
 /// too, and tells the same.
 #[test]
