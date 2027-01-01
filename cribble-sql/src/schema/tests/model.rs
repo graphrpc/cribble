@@ -411,8 +411,11 @@ fn name(text: &str) -> Result<(String, &str), String> {
   Ok((said, rest))
 }
 
+/// Names parsed from a parenthesised list, each with its trailing order clause, and the rest.
+type Bracketed<'a> = (Vec<(String, &'a str)>, &'a str);
+
 /// The names in brackets with which a text begins, each with what an order says of it.
-fn in_brackets(text: &str) -> Result<(Vec<(String, &str)>, &str), String> {
+fn in_brackets(text: &str) -> Result<Bracketed<'_>, String> {
   let mut rest = text.strip_prefix('(').ok_or("no list")?;
   let mut names = Vec::new();
   loop {

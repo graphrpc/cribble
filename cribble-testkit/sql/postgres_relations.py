@@ -23,12 +23,12 @@ from relations import (
 
 FLAGS = (
     "no-guard", "not-exists", "not-in", "bare", "first-part", "count-entries",
-    "count-one-part", "no-collation", "bare-set", "one-side-collation",
+    "count-one-part", "no-collation", "bare-set",
     "guard-outside", "open-join", "limit-outside",
 )
 (
     NO_GUARD, NOT_EXISTS, NOT_IN, BARE, FIRST_PART, COUNT_ENTRIES,
-    COUNT_ONE_PART, NO_COLLATION, BARE_SET, ONE_SIDE_COLLATION,
+    COUNT_ONE_PART, NO_COLLATION, BARE_SET,
     GUARD_OUTSIDE, OPEN_JOIN, LIMIT_OUTSIDE,
 ) = ("--" + f in sys.argv for f in FLAGS)
 
@@ -65,7 +65,7 @@ def outer(a, m, allow_bare=True, collate=True):
     return col(a, m, allow_bare) + (' COLLATE "C"' if collate and m in TEXT and not NO_COLLATION else "")
 
 def inner_col(a, m, allow_bare=True):
-    return col(a, m, allow_bare) + (' COLLATE "C"' if m in TEXT and not NO_COLLATION and not ONE_SIDE_COLLATION else "")
+    return col(a, m, allow_bare) + (' COLLATE "C"' if m in TEXT and not NO_COLLATION else "")
 
 def pair(q, mine, op, a, its, allow_bare=True):
     if op == "=":

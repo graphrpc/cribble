@@ -10,7 +10,7 @@ matching the parameter types that cribble binds. Each flag puts one error back, 
   --bare-eq, --no-collation, --octet-ends-with, --bare-ends-with, --locale-lower, --not-any-null,
   --flags-any-eq, --round-instant, --round-decimal, --check-range-only, --array-any-null,
   --array-length, --one-way, --no-nulls-after, --engine-nulls, --bad-key-pair, --raw-nul,
-  --fold-first, --row-value-always, --two-in-keys."""
+  --fold-first, --row-value-always."""
 import functools, math, os, random, re, shutil, signal, statistics, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,13 +21,13 @@ FLAGS = (
     "bare-eq", "no-collation", "octet-ends-with", "bare-ends-with", "locale-lower",
     "not-any-null", "flags-any-eq", "round-instant", "round-decimal", "check-range-only",
     "array-any-null", "array-length", "one-way", "no-nulls-after", "engine-nulls",
-    "bad-key-pair", "raw-nul", "fold-first", "row-value-always", "two-in-keys",
+    "bad-key-pair", "raw-nul", "fold-first", "row-value-always",
 )
 (
     BARE_EQ, NO_COLLATION, OCTET_ENDS, BARE_ENDS, LOCALE_LOWER,
     NOT_ANY_NULL, FLAGS_ANY_EQ, ROUND_INSTANT, ROUND_DECIMAL, CHECK_RANGE_ONLY,
     ARRAY_ANY_NULL, ARRAY_LENGTH, ONE_WAY, NO_NULLS_AFTER, ENGINE_NULLS,
-    BAD_KEY_PAIR, RAW_NUL, FOLD_FIRST, ROW_ALWAYS, TWO_IN_KEYS,
+    BAD_KEY_PAIR, RAW_NUL, FOLD_FIRST, ROW_ALWAYS,
 ) = ("--" + f in sys.argv for f in FLAGS)
 
 # Exact PostgreSQL timestamptz bounds in microseconds since 1970-01-01T00:00:00Z:
@@ -1290,16 +1290,10 @@ END $$;""",
                       f'WHERE EXISTS (SELECT 1 FROM unnest({a_arr}, {s_arr}) AS "lv1"("k0", "k1") '
                       f'WHERE "lv0"."a" = "lv1"."k0" AND {cmp_c}) '
                       f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
-                if TWO_IN_KEYS:
-                    q2b = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
-                           f'WHERE (("lv0"."a", "lv0"."code") IN (SELECT * FROM unnest({a_arr}, {s_arr})) '
-                           f'AND ("lv0"."a", "lv0"."code" COLLATE "C") IN (SELECT * FROM unnest({a_arr}, {s_arr}))) '
-                           f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
-                else:
-                    q2b = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
-                           f'WHERE EXISTS (SELECT 1 FROM unnest({a_arr}, {s_arr}) AS "lv1"("k0", "k1") '
-                           f'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" = "lv1"."k1" AND "lv0"."code" COLLATE "C" = "lv1"."k1") '
-                           f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
+                q2b = (f'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "two_{sfx}" AS "lv0" '
+                       f'WHERE EXISTS (SELECT 1 FROM unnest({a_arr}, {s_arr}) AS "lv1"("k0", "k1") '
+                       f'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" = "lv1"."k1" AND "lv0"."code" COLLATE "C" = "lv1"."k1") '
+                       f'ORDER BY "lv0"."a", "lv0"."code" COLLATE "C"')
             emit_key_check(out, "_n_keys", f"keys2:{sfx}:{i}", q2, want2_s)
             sets += 1
             emit_key_check(out, "_n_keys", f"keys2:{sfx}:both:{i}", q2b, want2_s)
@@ -1312,26 +1306,14 @@ END $$;""",
         'WHERE EXISTS (SELECT 1 FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[]) AS "lv1"("k0", "k1") '
         'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" COLLATE "C" = "lv1"."k1")'
     )
-    if TWO_IN_KEYS:
-        q_one_b = (
-            'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_row_ci" AS "lv0" '
-            'WHERE (("lv0"."a", "lv0"."code") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])) '
-            'AND ("lv0"."a", "lv0"."code" COLLATE "C") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])))'
-        )
-    else:
-        q_one_b = (
-            'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_row_ci" AS "lv0" '
-            'WHERE EXISTS (SELECT 1 FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[]) AS "lv1"("k0", "k1") '
-            'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" = "lv1"."k1" AND "lv0"."code" COLLATE "C" = "lv1"."k1")'
-        )
+    q_one_b = (
+        'SELECT "lv0"."a"::text || \':\' || encode(convert_to("lv0"."code", \'UTF8\'), \'hex\') FROM "one_row_ci" AS "lv0" '
+        'WHERE EXISTS (SELECT 1 FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[]) AS "lv1"("k0", "k1") '
+        'WHERE "lv0"."a" = "lv1"."k0" AND "lv0"."code" = "lv1"."k1" AND "lv0"."code" COLLATE "C" = "lv1"."k1")'
+    )
     emit_key_check(out, "_n_keys", "keys2:one_row_ci:c", q_one_c, f"2:{hex_utf8('ab')}")
     emit_key_check(out, "_n_keys", "keys2:one_row_ci:both", q_one_b, f"2:{hex_utf8('ab')}")
     sets += 2
-    out.append(
-        'SELECT \'two_in_ci_rows:\' || count(*) FROM "one_row_ci" AS "lv0" '
-        'WHERE (("lv0"."a", "lv0"."code") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])) '
-        'AND ("lv0"."a", "lv0"."code" COLLATE "C") IN (SELECT * FROM unnest(\'{2,2}\'::int8[], E\'{"ab","aB"}\'::text[])));'
-    )
     out.append("SELECT 'count:keys:' || currval('_n_keys');")
     out.append("COMMIT;")
     counts["keys"] = sets
@@ -1572,7 +1554,6 @@ def main():
         return 1
 
     version = ""
-    two_in_ci_rows = None
     wrong = {}
     got_counts = {}
     index_plans = {}
@@ -1588,8 +1569,6 @@ def main():
             index_plans[cur_plan].append(line)
         elif line.startswith("version:"):
             version = line.split(":", 1)[1]
-        elif line.startswith("two_in_ci_rows:"):
-            two_in_ci_rows = int(line.split(":", 1)[1])
         elif line.startswith("count:"):
             _, sec, val = line.split(":")
             got_counts[sec] = int(val)
@@ -1625,8 +1604,6 @@ def main():
     print(f"filters: {got_counts.get('filter', 0)} on {nrows} rows, {kept} kept, {unknown} unknown, {whole} folded whole; wrong: {len(wrong.get('filter', []))}")
     print(f"seeks: {got_counts.get('seek', 0)} positions, honest or not, both ways, {by_row} by a row value; wrong: {len(wrong.get('seek', []))}")
     print(f"sets of keys: {got_counts.get('keys', 0)}, 1-part and 2-part via unnest, over default/C/ICU-ci columns; wrong: {len(wrong.get('keys1', [])) + len(wrong.get('keys2', []))}")
-    if two_in_ci_rows is not None:
-        print(f"two-IN diagnostic on 1-row nondeterministic table: {two_in_ci_rows} row(s)")
     for sec, label in (
         ("text", "text collations, NUL ranges, flags precedence"),
         ("ts", "instants (ns rewrite, 4714 BC .. 294276)"),
