@@ -109,3 +109,64 @@ jobs:
             wait "$pid" || bad=1
           done
           exit "$bad"
+
+  # Round-trip every supported binary type and one-dimensional array through real PostgreSQL via
+  # COPY binary, comparing against PostgreSQL's own text parsing and reading the server's bytes
+  # back.
+  binary-values:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    name: binary-values (${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "15"
+            # postgres:15.20
+            image: postgres@sha256:5d4ebd8c2a83b1322d09de54bbc5cf9aa452dad0437209204f6410603599b538
+          - version: "19"
+            # postgres:19.0
+            image: postgres@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=icu --icu-locale=en-US
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s
+          --health-timeout=2s
+          --health-retries=30
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+      FLOOR: "1.100.0"
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: test
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$FLOOR" --profile minimal
+      - name: Client and server versions
+        run: |
+          command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+          psql --version
+          psql -X -t -A -c "SELECT version();"
+      - name: Round-trip COPY binary values against PostgreSQL
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.FLOOR }}
+        run: |
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          export CRIBBLE_PG_COPY_DIR="$dir"
+          cargo test -p cribble-sql --lib pg::tests::pg_copy_write -- --ignored --exact --nocapture
+          (cd "$dir" && psql -X -v ON_ERROR_STOP=1 -f verify.sql)
+          cargo test -p cribble-sql --lib pg::tests::pg_copy_read -- --ignored --exact --nocapture
