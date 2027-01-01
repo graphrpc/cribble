@@ -8,6 +8,13 @@ Typed queries over your own structs: filter, order and page, in memory or in a d
 
 ## Example
 
+Enable the `derive` feature (it is not on by default):
+
+```toml
+[dependencies]
+cribble = { version = "0.0.1", features = ["derive"] }
+```
+
 ```rust
 use cribble::{Entity, Filter, Gate, Guarded, Rejection, Settings};
 
