@@ -1247,7 +1247,7 @@ fn laws() {
 }
 
 #[test]
-#[ignore = "needs the sqlite3 command line, 3.41 or later"]
+#[ignore = "needs the sqlite3 command line, 3.46.1 or later"]
 fn the_engine_gives_the_same_rows() {
   let mut sql = String::new();
   run(Some(&mut sql));

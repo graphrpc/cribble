@@ -1750,7 +1750,7 @@ fn sqlite(sql: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs the sqlite3 command line, 3.41 or later"]
+#[ignore = "needs the sqlite3 command line, 3.46.1 or later"]
 fn the_engine_tells_the_forms_apart() {
   assert_eq!(sqlite(&emit()), expected())
 }

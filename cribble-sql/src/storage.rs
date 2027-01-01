@@ -37,7 +37,7 @@ mod tests;
 ///
 /// # To convert a column
 ///
-/// From an `INTEGER`, in SQLite from 3.41 on, by these two in one transaction, which
+/// From an `INTEGER`, in SQLite from 3.46.1 on, by these two in one transaction, which
 /// `BEGIN IMMEDIATE` opens, so that nobody writes between them. What `cell` and `fits` are, the table
 /// below says:
 ///
