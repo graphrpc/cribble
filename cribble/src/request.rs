@@ -698,16 +698,12 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
   ) -> Self {
     let list = |alloc: A| {
       let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
-      let (here, there) = Reach::new(from, relation.at())?.sides();
+      let (here, there) = Reach::new(from, relation.at())?.paired()?;
       let mut list = KeyList::new(of, there.members(), alloc.clone())?;
       let (mut at, mut done) = (Vec::new_in(alloc), Ok(()));
       let (mut most, mut wide) = (64, 64 << 10);
       for row in rows {
         let mut one = |cell: Cell<'_>| {
-          // a row may go on after it was told to stop
-          if done.is_err() {
-            return true;
-          }
           done = list.add(|list| {
             for (at, below) in here.members().zip(here.below()) {
               if !spread(from, at, cell.at(below), list, Sum::Once)? {

@@ -50,11 +50,11 @@ fn stand(of: &'static Meta, asked: &[(RawSortKey, bool)], a: &dyn Row, b: &dyn R
     }
   }
   // the last key that was not said before
-  let kept = (0..asked.len()).filter(|i| {
+  let last = (0..asked.len()).rfind(|i| {
     let key = asked[*i].0.at();
     !asked[..*i].iter().any(|(before, _)| before.at() == key)
   });
-  let down = kept.last().is_some_and(|i| asked[i].0.is_descending());
+  let down = last.is_some_and(|i| asked[i].0.is_descending());
   let mut parts = vec![];
   for part in of.key() {
     let m = crate::reach::member(of, *part).unwrap();
@@ -101,7 +101,7 @@ fn pages<'r, E: Entity, R: Row<Of = E>>(
     if Meta::of::<E>().is_guarded() {
       plan.guard(viewer).unwrap()
     }
-    let of = Matcher::<E>::new(&plan).unwrap();
+    let of = Matcher::<E>::new(&plan, &Loaded::new()).unwrap();
     let page = of.page(gate, rows).unwrap();
     // the rows that are left are those that it says it matches
     let left = rows.iter().filter(|row| of.matches(*row)).count();
@@ -151,7 +151,7 @@ fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3
     if of.is_guarded() {
       plan.guard(&world.viewer).unwrap()
     }
-    let by = match Matcher::<E>::new(&plan) {
+    let by = match Matcher::<E>::new(&plan, &Loaded::new()) {
       Ok(by) => by,
       Err(Rejection::NeedsRows(_)) => {
         seen[2] += 1;
@@ -238,7 +238,7 @@ fn a_page_begins_where_its_token_says() {
       plan
     };
     let plan = query(list());
-    let first = Matcher::<Issue>::new(&plan).unwrap();
+    let first = Matcher::<Issue>::new(&plan, &Loaded::new()).unwrap();
     let mut sorted: Vec<_> = rows.iter().collect();
     sorted.sort_by(|a, b| stand(of, &asked, *a, *b));
     for (place, last) in places
@@ -251,7 +251,7 @@ fn a_page_begins_where_its_token_says() {
         true => Take::last(4).before(token.as_str()).into(),
       };
       let plan = query(list().take(take));
-      let by = Matcher::<Issue>::new(&plan).unwrap();
+      let by = Matcher::<Issue>::new(&plan, &Loaded::new()).unwrap();
       let side = if last {
         Ordering::Less
       } else {
@@ -306,7 +306,7 @@ fn a_token_that_a_clients_page_gives_comes_back() {
     };
     let mut plan = Plan::check(list().into_asked().unwrap(), &gate).unwrap().0;
     plan.waive("a test").unwrap();
-    let of = Matcher::<Issue>::new(&plan).unwrap();
+    let of = Matcher::<Issue>::new(&plan, &Loaded::new()).unwrap();
     let most = of.tokens(&gate).unwrap().largest().unwrap() as usize;
     let mut row: Issue = Held::some(&mut dice);
     if n % 3 == 0 {
@@ -356,7 +356,7 @@ fn a_page_is_sealed_as_its_query_was_checked() {
   for (i, one) in gates.iter().enumerate() {
     let plan = check(one, None).unwrap();
     let plan = plan.copy_in(&Global).unwrap();
-    let of = Matcher::<Issue>::new(&plan).unwrap();
+    let of = Matcher::<Issue>::new(&plan, &Loaded::new()).unwrap();
     for (j, other) in gates.iter().enumerate() {
       // also where no row is met, and so no token is made
       let none = of.page(other, &rows[..0]).map(drop);
@@ -416,7 +416,7 @@ fn rows_that_change_are_sorted_somehow() {
     let list = list.take(Take::first(n as u32 % 40 + 1));
     let mut plan = Plan::check(list.into_asked().unwrap(), &gate).unwrap().0;
     plan.waive("a test").unwrap();
-    let of = Matcher::<Issue>::new(&plan).unwrap();
+    let of = Matcher::<Issue>::new(&plan, &Loaded::new()).unwrap();
     let rows: Vec<_> = (1..=n)
       .map(|i| Restless(Changing::new(i * 977 + n)))
       .collect();
@@ -443,5 +443,8 @@ fn an_order_beyond_a_reference_needs_its_rows() {
   plan.guard(&Viewer { tenant: 1 }).unwrap();
   let field = FieldPath::new(Meta::of::<Issue>(), Issue::PROJECT.at());
   let needs = Rejection::NeedsRows(NeedsRowsRejection::new(field));
-  assert_eq!(Matcher::<Issue>::new(&plan).map(drop), Err(needs))
+  assert_eq!(
+    Matcher::<Issue>::new(&plan, &Loaded::new()).map(drop),
+    Err(needs)
+  )
 }

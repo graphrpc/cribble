@@ -848,6 +848,6 @@ fn wrong(query: Checked<Issue>) {
 }
 
 #[cfg(case_a_matcher_of_another_entity)]
-fn wrong(of: Matcher<'_, Issue>, row: Project) -> bool {
+fn wrong(of: Matcher<'_, '_, Issue>, row: Project) -> bool {
   of.matches(&row)
 }

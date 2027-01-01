@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixture::entities::*;
+use crate::{Number, fixture::entities::*};
 use std::{boxed::Box, format, string::String, vec, vec::Vec};
 
 #[test]
@@ -98,4 +98,25 @@ fn a_relation_whose_whole_way_is_too_long_is_refused() {
     steps(far),
     Err(Rejection::NotOne(NotOneRejection::new(field)))
   );
+}
+
+/// Whatever the row says of its own loop.
+#[test]
+fn what_was_said_of_an_element_is_the_answer() {
+  for how in Loop::ALL {
+    let row = Listed::<Badge>::new(&[1, 2, 3], how);
+    let until = |stop: i64| {
+      let mut seen = vec![];
+      let said = Cell::Row(&row).each(Badge::LABEL_IDS.at(), &mut |one| {
+        let here = (1..4).find(|n| matches!(one, Cell::Value(v) if v == Number::int(*n).into()));
+        let here = here.unwrap() as i64;
+        seen.push(here);
+        here == stop
+      });
+      (said, seen)
+    };
+    assert_eq!(until(2), (Some(true), vec![1, 2]), "{how:?}");
+    let none = (!how.is_none()).then_some(false);
+    assert_eq!(until(9), (none, vec![1, 2, 3]), "{how:?}")
+  }
 }

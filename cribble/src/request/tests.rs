@@ -611,3 +611,112 @@ fn a_key_among_elements_is_asked_for_as_their_collection() {
   assert_eq!(rules.0.into_inner(), with("a value in a page token"));
   assert_eq!(store.0.into_inner(), with("a sort"));
 }
+
+#[test]
+fn targets_are_the_elements_whatever_a_row_says_of_its_loop() {
+  for how in Loop::ALL {
+    let rows = [&[1, 2, 1][..], &[], &[3]].map(|ids| Listed::<Badge>::new(ids, how));
+    let list = named(Request::targets(Badge::LABELS, &rows));
+    let keys: BTreeSet<_> = (0..list.len()).map(|i| key(&list, i)).collect();
+    let want = ["1", "2", "3"].map(|id| vec![String::from(id)]);
+    assert_eq!((list.len(), keys), (3, want.into()), "{how:?}")
+  }
+}
+
+/// The keys would take their parts from each other, and name rows that no relation leads to.
+#[test]
+fn targets_of_a_relation_whose_sides_differ_are_refused() {
+  use crate::{Cell, fixture::entities::odd::*, rejection::UnpairedRejection};
+  use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+  let reads = AtomicUsize::new(0);
+  let why = |of: &'static Meta, at| {
+    let field = FieldPath::new(of, at);
+    Some(Rejection::Unpaired(UnpairedRejection::new(field)))
+  };
+  let span = || {
+    Some(Span {
+      from: Some(3),
+      to: 4,
+    })
+  };
+  let nears = [1, 2].map(|id| Counted(Near { id, span: span() }, &reads));
+  let odds = [1, 2].map(|id| {
+    let name = String::from("a");
+    let ids = vec![id];
+    Counted(
+      Odd {
+        id,
+        at: id,
+        name,
+        ids,
+        ..Odd::default()
+      },
+      &reads,
+    )
+  });
+  for n in 0..3 {
+    for relation in [
+      Near::MORE,
+      Near::OTHER,
+      Near::NOWHERE,
+      Near::ALIKE,
+      Near::IN_LIST,
+    ] {
+      let said = Request::targets(relation, &nears[..n]).asked.err();
+      assert_eq!(said, why(Meta::of::<Near>(), relation.at()))
+    }
+    for relation in [Odd::FEWER, Odd::LISTED, Odd::PASSED] {
+      let said = Request::targets(relation, &odds[..n]).asked.err();
+      assert_eq!(said, why(Meta::of::<Odd>(), relation.at()))
+    }
+    for relation in [Odd::HIDDEN, Odd::HIDES] {
+      let said = Request::targets(relation, &odds[..n]).asked.err();
+      assert_eq!(said, why(Meta::of::<Odd>(), relation.at()))
+    }
+  }
+  assert_eq!(reads.load(Relaxed), 0);
+  // these rows do count
+  assert!(matches!(nears[0].cell(0), Cell::Value(_)) && reads.load(Relaxed) == 1)
+}
+
+/// Elements that have a name or none.
+mod sizes {
+  use crate::{fixture::entities::*, guard::*, path::*, *};
+  use std::vec::Vec;
+
+  members!(Cut: Ready {
+    0 SIZE size: Size => Size, Never;
+  } []);
+  members!(Shirt: Ready {
+    0 ID id: i64 => i64, Never;
+    1 SIZES sizes: Vec<Size> => List<Size>, Never;
+  } [Shirt::CUTS]);
+  keyed!(Cut, Size, (SIZE: Size));
+  keyed!(Shirt, i64, (ID: i64));
+
+  impl Shirt {
+    pub(crate) const CUTS: Link<Shirt, Cut, Many> = Link::references(
+      0,
+      "cuts",
+      Shirt::SIZES,
+      &[pair(Shirt::SIZES.item(), Cut::SIZE)],
+    );
+  }
+}
+
+/// It is said, and no later element takes its place.
+#[test]
+fn an_element_that_cannot_be_asked_for_ends_the_targets() {
+  use sizes::*;
+  let shirt = |of: &[State]| Shirt {
+    id: 1,
+    sizes: of.iter().cloned().map(Size).collect(),
+  };
+  let good = shirt(&[State::Todo, State::Done]);
+  assert_eq!(named(Request::targets(Shirt::CUTS, [&good])).len(), 2);
+  let bad = shirt(&[State::Todo, State::Other(7), State::Done]);
+  for rows in [vec![&bad], vec![&bad, &good], vec![&good, &bad]] {
+    let why = Request::targets(Shirt::CUTS, rows).asked.err();
+    assert!(matches!(why, Some(Rejection::Unstorable(_))), "{why:?}")
+  }
+}

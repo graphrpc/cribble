@@ -2,7 +2,7 @@
 //! it, read by a slow reader. Neither knows anything of the other, nor of the code that they test.
 use super::*;
 use crate::{
-  Cell, Entity, Filter, Gate, ListKind, RawLink, Row, Settings,
+  Cell, Entity, Filter, Gate, ListKind, Loaded, RawLink, Row, Settings,
   filter::{Given, Said, some::some},
   fixture::{Dec, entities::*},
   meta::leaves,
@@ -66,6 +66,14 @@ pub(crate) fn on_a_key(mut plan: Plan) -> Plan {
   plan
 }
 
+/// The same plan, but that the guard of that entity was left out.
+pub(crate) fn without(mut plan: Plan, of: &'static Meta) -> Plan {
+  let before = plan.guards.entries.len();
+  plan.guards.entries.retain(|entry| entry.of != of);
+  assert_eq!(plan.guards.entries.len() + 1, before);
+  plan
+}
+
 /// How often a law is tried: more often where `TIMES` says so.
 pub(crate) fn times() -> usize {
   let times = std::option_env!("TIMES").and_then(|n| n.parse().ok());
@@ -84,14 +92,16 @@ macro_rules! every {
     $f::<Note>($world, $dice, 40, $seen);
     $f::<Memo>($world, $dice, 40, $seen);
     $f::<Word>($world, $dice, 20, $seen);
-    $f::<Badge>($world, $dice, 40, $seen)
+    $f::<Badge>($world, $dice, 40, $seen);
+    $f::<Vault>($world, $dice, 40, $seen);
+    $f::<Key>($world, $dice, 40, $seen)
   }};
 }
 pub(crate) use every;
 
 /// Rows of every type, no two of one key.
 pub(crate) struct World {
-  rows: Vec<(&'static Meta, Box<dyn Row>)>,
+  rows: Vec<(&'static Meta, Box<dyn Row + Sync>)>,
   pub(crate) viewer: Viewer,
 }
 
@@ -140,13 +150,17 @@ fn passes(
   }
 }
 
-/// Two members that a relation compares: a null meets nothing, one inside a composite too.
-fn meets(of: Option<&'static Meta>, a: Cell<'_>, b: Cell<'_>) -> bool {
+/// Two members that a relation compares: a null meets nothing, one inside a composite too. Nor does a
+/// value of another kind than its type's, or one without a stored form: two that are unknown would
+/// meet each other.
+fn meets(m: &'static MemberMeta, a: Cell<'_>, b: Cell<'_>) -> bool {
   match (a, b) {
-    (Cell::Value(a), Cell::Value(b)) => a == b,
+    (Cell::Value(a), Cell::Value(b)) => {
+      a == b && m.kind() == Some(a.kind()) && m.lacks_form(a).is_none()
+    }
     (Cell::Row(a), Cell::Row(b)) => (0..)
-      .zip(of.unwrap().members())
-      .all(|(n, m)| !m.derived().is_empty() || meets(m.inside(), a.cell(n), b.cell(n))),
+      .zip(m.inside().unwrap().members())
+      .all(|(n, m)| !m.derived().is_empty() || meets(m, a.cell(n), b.cell(n))),
     _ => false,
   }
 }
@@ -195,11 +209,13 @@ impl World {
     me.add::<Memo>(dice, n);
     me.add::<Word>(dice, n);
     me.add::<Badge>(dice, n);
+    me.add::<Vault>(dice, n);
+    me.add::<Key>(dice, 2 * n);
     me
   }
 
   /// Half of what is made is of the viewer's tenant, or nobody would see a thing.
-  fn add<E: Entity + Held + Tenant>(&mut self, dice: &mut Dice, n: usize) {
+  fn add<E: Entity + Held + Tenant + Sync>(&mut self, dice: &mut Dice, n: usize) {
     let of = Meta::of::<E>();
     let mut seen = BTreeMap::new();
     for mut row in dice.of::<E>(n) {
@@ -232,7 +248,28 @@ impl World {
 
   pub(crate) fn of(&self, of: &'static Meta) -> impl Iterator<Item = &dyn Row> {
     let all = self.rows.iter().filter(move |(one, _)| *one == of);
-    all.map(|(_, row)| &**row)
+    all.map(|(_, row)| -> &dyn Row { &**row })
+  }
+
+  /// Every row for which `f` says so, each type's in two parts.
+  pub(crate) fn loaded(
+    &self,
+    dice: &mut Dice,
+    f: impl Fn(&'static Meta, &dyn Row) -> bool,
+  ) -> Loaded<'_> {
+    let mut of: Vec<_> = self.rows.iter().map(|(of, _)| *of).collect();
+    of.dedup();
+    of.into_iter().fold(Loaded::new(), |all, of| {
+      let rows = self
+        .rows
+        .iter()
+        .filter(|(one, row)| *one == of && f(of, &**row));
+      let rows: Vec<_> = rows.map(|(_, row)| &**row).collect();
+      let (one, two) = rows.split_at(dice.roll(rows.len() as u64 + 1) as usize);
+      all
+        .put(of, one.iter().copied())
+        .put(of, two.iter().copied())
+    })
   }
 
   /// What a guard says of a row, by hand.
@@ -249,7 +286,16 @@ impl World {
         .0
     };
     match of.name() {
-      "Project" | "Issue" | "Desk" | "User" | "Sprint" => is_mine(row.cell(at("tenant"))),
+      "Project" | "Issue" | "Desk" | "User" | "Sprint" | "Key" => is_mine(row.cell(at("tenant"))),
+      // no key of it is sealed and somebody else's, whether the viewer sees that key or not
+      "Vault" => !self.of(Meta::of::<Key>()).any(|key| {
+        let same = match (row.cell(at("id")), key.cell(1)) {
+          (Cell::Value(a), Cell::Value(b)) => a == b,
+          _ => false,
+        };
+        let is_sealed = matches!(key.cell(3), Cell::Value(ValueRef::Bool(true)));
+        same && is_sealed && !is_mine(key.cell(2))
+      }),
       // a memo is seen with its project, whoever sees that
       "Memo" => self.of(Meta::of::<Project>()).any(|project| {
         let same = match (row.cell(at("project_id")), project.cell(0)) {
@@ -265,35 +311,31 @@ impl World {
     }
   }
 
-  /// The rows behind a relation that whoever asks may see.
+  /// The rows behind a relation that whoever asks may see: one for each element of a list that names
+  /// it, and on the way back each holder once.
   fn there<'a>(&'a self, of: &'static Meta, here: Cell<'a>, n: u16) -> Vec<&'a dyn Row> {
     let raw: &RawLink = &of.relations()[usize::from(n)];
-    let far = raw.far();
-    let holds = |holder: Cell<'_>, target: Cell<'_>| {
-      let way: Vec<_> = raw.way().iter().collect();
-      some_at(Some(raw.root()), holder, &way, &mut |of, one| {
-        raw.pairs().iter().all(|p| {
-          let of = if p.mine().is_empty() {
-            of
-          } else {
-            of.and_then(|of| inside(of, p.mine()))
-          };
-          meets(of, one.at(p.mine()), target.at(p.its()))
-        })
+    let (far, way) = (raw.far(), raw.way().iter().collect::<Vec<_>>());
+    let met = |holder: Cell<'_>, target: Cell<'_>| {
+      raw.pairs().iter().all(|p| {
+        let m = crate::reach::member(raw.root(), raw.way().then(p.mine())).unwrap();
+        meets(m, holder.at(p.mine()), target.at(p.its()))
       })
     };
-    let met = |row: &&dyn Row| {
-      if raw.is_back() {
-        holds(Cell::Row(*row), here)
-      } else {
-        holds(here, Cell::Row(*row))
-      }
-    };
-    self
-      .of(far)
-      .filter(met)
-      .filter(|row| self.sees(far, *row))
-      .collect()
+    let mut rows = vec![];
+    if raw.is_back() {
+      rows.extend(self.of(far).filter(|row| {
+        let holder = Cell::Row(*row);
+        some_at(Some(raw.root()), holder, &way, &mut |_, one| met(one, here))
+      }))
+    } else {
+      some_at(Some(raw.root()), here, &way, &mut |_, one| {
+        rows.extend(self.of(far).filter(|row| met(one, Cell::Row(*row))));
+        false
+      });
+    }
+    rows.retain(|row| self.sees(far, *row));
+    rows
   }
 
   /// What stands at the end of a way, and whether a row on it is missing.
@@ -536,14 +578,12 @@ impl World {
             Some(list) => row.each(list, &mut |one| f(one)) == Some(true),
             None => f(row),
           };
-        let met = |row: &&dyn Row| {
-          on(near, here, &mut |a| {
-            on(there, Cell::Row(*row), &mut |b| {
-              near.below().zip(there.below()).all(|(mine, its)| {
-                let whole =
-                  crate::reach::member(far, there.list().unwrap_or(Steps::NONE).then(its));
-                meets(whole.and_then(|m| m.inside()), a.at(mine), b.at(its))
-              })
+        let met = |a: Cell<'_>, row: &dyn Row| {
+          on(there, Cell::Row(row), &mut |b| {
+            near.below().zip(there.below()).all(|(mine, its)| {
+              let its_way = there.list().unwrap_or(Steps::NONE).then(its);
+              let m = crate::reach::member(far, its_way).unwrap();
+              meets(m, a.at(mine), b.at(its))
             })
           })
         };
@@ -555,7 +595,12 @@ impl World {
               Guard::By(guard) => self.holds(plan, guard, 0, Cell::Row(*row), false),
             }
         };
-        let rows: Vec<_> = self.of(far).filter(met).filter(sees).collect();
+        // one for each element of this side that names it
+        let mut rows = vec![];
+        on(near, here, &mut |a| {
+          rows.extend(self.of(far).filter(|row| met(a, *row)).filter(sees));
+          false
+        });
         let met = |row: &&dyn Row| holds(at + 1, Cell::Row(*row));
         match r.by() {
           Quant::Is => {
@@ -622,4 +667,4 @@ macro_rules! tenants {
   };
 }
 
-tenants!(Project Issue Desk User Sprint; Label Note Strange Memo Word Badge);
+tenants!(Project Issue Desk User Sprint Key; Label Note Strange Memo Word Badge Vault);

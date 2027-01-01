@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-  Answer, Cell, Composite, Entity, FieldRef, Link, Matcher, Members, Nanos, NullOrder, One, Parts,
-  Path, Policy, Reason, Request, Row, Scalar, Settings, Take, TokenFault, Verdict, Whole,
+  Answer, Cell, Composite, Entity, FieldRef, Link, Loaded, Matcher, Members, Nanos, NullOrder, One,
+  Parts, Path, Policy, Reason, Request, Row, Scalar, Settings, Take, TokenFault, Verdict, Whole,
   fixture::entities::*,
   guard::{Anywhere, Ready},
   input::{Direction, Nulls, Presence},
@@ -339,7 +339,7 @@ fn any_text_is_a_place_or_is_refused() {
   };
   let mut query = check(&gate, Request::list().order(keys)).unwrap().0;
   query.waive("a test").unwrap();
-  let of = Matcher::<Issue>::new(&query).unwrap();
+  let of = Matcher::<Issue>::new(&query, &Loaded::new()).unwrap();
   for _ in 0..300 * times() {
     let row: Issue = Held::some(&mut dice);
     let mut text: Vec<u8> = of.token(&gate, &row).unwrap().as_str().into();
@@ -390,7 +390,7 @@ fn a_value_in_a_token_is_held_as_an_operand_is() {
   let list = || Request::<Issue>::list().order([Issue::TITLE.asc()]);
   let mut plan = check(&server, list()).unwrap().0;
   plan.waive("a test").unwrap();
-  let of = Matcher::<Issue>::new(&plan).unwrap();
+  let of = Matcher::<Issue>::new(&plan, &Loaded::new()).unwrap();
   let row = Issue {
     title: Some("a".repeat(100)),
     ..Issue::default()
@@ -692,7 +692,7 @@ fn the_largest_value_of_each_kind_is_held() {
   let settings = Settings::new().with_limits(Limits::untrusted().with(number, 2));
   let gate = Gate::untrusted(&settings);
   let plan = check(&gate, Request::<Kinds>::list()).unwrap().0;
-  let of = Matcher::<Kinds>::new(&plan).unwrap();
+  let of = Matcher::<Kinds>::new(&plan, &Loaded::new()).unwrap();
   for byte in [0, 127, 128, 255] {
     assert!(of.token(&gate, &Byte(byte)).is_ok(), "{byte}")
   }

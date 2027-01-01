@@ -298,8 +298,8 @@ impl OrderKey {
   }
 
   /// Whether that is a number of more bytes than any value of the member's type has, so that no page
-  /// can have begun there. To compare a row with one of n limbs and as many digits after the point as
-  /// it has takes up to n * n divisions.
+  /// can have begun there. What it costs to compare a row with a number that has all of its digits after
+  /// the point grows with the square of its length.
   fn is_narrower_than(&self, v: ValueRef<'_>) -> bool {
     let ValueRef::Number(n) = v else {
       return false;

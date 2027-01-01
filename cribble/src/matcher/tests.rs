@@ -1,77 +1,122 @@
 use super::*;
 use crate::{
-  Entity, Filter, Gate, Meta, Request, Settings,
+  Entity, Filter, Gate, Request, Settings,
   fixture::entities::*,
   plan::{MadeFrom, world::*},
 };
 use std::{format, string::String, vec};
 
-fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut [usize; 3]) {
+/// Whether that part of a query, or a guard before what it reads, passes a relation.
+fn passes(tree: &Tree) -> bool {
+  tree.passed().next().is_some()
+}
+
+fn law<E: Entity>(world: &World, dice: &mut Dice, n: usize, seen: &mut Seen) {
   let of = Meta::of::<E>();
+  let all = world.loaded(dice, |_, _| true);
+  let shown = world.loaded(dice, |of, row| world.sees(of, row));
   for _ in 0..n {
     let [asked, added] = core::array::from_fn(|_| Case::new(of, dice));
     let Some(mut plan) = trusted::<E>(asked.filter()) else {
       continue;
     };
-    let open = !of.is_guarded() || dice.roll(4) == 0;
+    let open = dice.roll(4) == 0;
     let by = match open {
       true => MadeFrom::Waived("a job"),
       false => MadeFrom::Context(world.viewer.clone()),
     };
     if of.is_guarded() {
       // nobody reads a row before the guard is given
-      let none = Matcher::<E>::new(&plan).map(drop);
+      let none = Matcher::<E>::new(&plan, &all).map(drop);
       assert_eq!(none, Err(Rejection::NoGuard(NoGuardRejection::new(of))));
-      plan.fill(by.erased()).unwrap()
     }
+    plan.fill(by.erased()).unwrap();
     let more = added.raw.clone().into_made().unwrap();
-    if dice.roll(2) == 0 && plan.narrow(more, by.erased()).is_err() {
+    let narrowed = dice.roll(2) == 0;
+    if narrowed && plan.narrow(more, by.erased()).is_err() {
       continue;
     }
-    let related = |tree: &Tree| {
-      tree
-        .nodes()
-        .iter()
-        .any(|node| matches!(node, Node::Related(_)))
-    };
-    let parts: Vec<_> = plan.parts().unwrap().collect();
-    let needs = parts.iter().any(|part| match part {
-      Part::Scope(tree) | Part::Filter(tree) => related(tree),
-      Part::Guard(its) => its.of() == of && matches!(its.guard(), Guard::By(tree) if related(tree)),
-      _ => false,
+    let (mut trees, mut guards) = (vec![], vec![]);
+    for part in plan.parts().unwrap() {
+      match part {
+        Part::Scope(tree) | Part::Filter(tree) => trees.push(tree),
+        Part::Guard(its) => {
+          if let Guard::By(tree) = its.guard() {
+            guards.push(tree)
+          }
+        }
+        _ => {}
+      }
+    }
+    let related = trees.iter().any(|tree| passes(tree));
+    let needs = related || guards.iter().any(|tree| passes(tree));
+    match Matcher::<E>::new(&plan, &Loaded::new()) {
+      Ok(_) => assert!(!needs, "{plan:#?}"),
+      Err(Rejection::NeedsRows(_)) => assert!(needs, "{plan:#?}"),
+      Err(why) => panic!("{why:?}"),
+    }
+    // a pair of two wholes that have no end
+    let mut links = trees.iter().flat_map(|tree| tree.passed());
+    let is_deep = links.any(|link| {
+      let path = plan.links()[usize::from(link)].path();
+      format!("{path}").ends_with("as_deep")
     });
-    let by = match Matcher::<E>::new(&plan) {
+    let by = match Matcher::<E>::new(&plan, &all) {
       Ok(by) => by,
-      Err(Rejection::NeedsRows(_)) => {
-        assert!(needs, "{plan:#?}");
-        seen[2] += 1;
+      Err(why) => {
+        assert!(
+          is_deep && why == Rejection::over(crate::Limit::Steps),
+          "{why:?} of {plan:#?}"
+        );
+        seen.deep += 1;
         continue;
       }
-      Err(why) => panic!("{why:?}"),
     };
-    assert!(!needs, "{plan:#?}");
+    assert!(!is_deep, "{plan:#?}");
+    // what may not be seen changes nothing, but for a guard that asks for it
+    let hides = !open && !guards.iter().any(|tree| passes(tree));
+    let without = hides.then(|| Matcher::<E>::new(&plan, &shown).unwrap());
     for row in world.of(of) {
-      let mut trees = parts.iter().filter_map(|part| match part {
-        Part::Scope(tree) | Part::Filter(tree) => Some(tree),
-        _ => None,
-      });
       let want = (open || world.sees(of, row))
-        && trees.all(|tree| world.holds(&plan, tree, 0, Cell::Row(row), true));
+        && trees
+          .iter()
+          .all(|tree| world.holds(&plan, tree, 0, Cell::Row(row), true));
       assert_eq!(by.tells(row), want, "{plan:#?}");
-      seen[usize::from(want)] += 1
+      if let Some(by) = &without {
+        assert_eq!(by.tells(row), want, "{plan:#?}")
+      }
+      if !open {
+        // by what was said, before any plan was made of it
+        let says = |case: &Case| case.says(world, of, row) == Some(true);
+        let said = world.sees(of, row) && says(&asked) && (!narrowed || says(&added));
+        assert_eq!(want, said, "{asked:?} and {added:?}")
+      }
+      seen.rows[usize::from(related)][usize::from(want)] += 1
     }
   }
 }
 
-/// It says of a row what the plan says of it, and its guard first.
+#[derive(Debug, Default)]
+struct Seen {
+  /// Without a relation and with one, those that are not in the answer and those that are.
+  rows: [[usize; 2]; 2],
+  deep: usize,
+}
+
+/// It says of a row what the plan says of it, and its guard first, over the rows of other entities too:
+/// each of them behind its own guard.
 #[test]
 fn a_matcher_says_what_its_plan_says() {
-  let (mut dice, mut seen) = (Dice(0x3A7C), [0; 3]);
+  let (mut dice, mut seen) = (Dice(0x3A7C), Seen::default());
   for _ in 0..times() {
     let world = World::new(&mut dice, 5);
     every!(law(&world, &mut dice, &mut seen))
   }
-  std::println!("{seen:?}");
+  let rows = seen.rows.as_flattened();
+  assert!(
+    rows.iter().all(|n| *n > 5_000) && seen.deep > 50,
+    "{seen:?}"
+  )
 }
 
 /// Of the rows that are named it finds each, and no other: by their own keys, and by the elements of
@@ -93,7 +138,9 @@ fn rows_that_are_named_are_found_by_their_keys() {
       asked(Request::by_ids(&keys)),
       asked(Request::targets(Issue::TIED_FROM, &sources)),
     ];
-    let [ids, tied] = plans.each_ref().map(|p| Matcher::<Issue>::new(p).unwrap());
+    let [ids, tied] = plans
+      .each_ref()
+      .map(|p| Matcher::<Issue>::new(p, &Loaded::new()).unwrap());
     for row in dice.of::<Issue>(40) {
       let named = keys.contains(&(row.project_id, row.no));
       assert_eq!(ids.matches(&row), named);
@@ -121,7 +168,7 @@ fn rows_that_are_named_by_elements_alone_are_found() {
     let asked = Request::targets(Label::BADGES, &labels).into_asked();
     let plan = Plan::check(asked.unwrap(), &Gate::trusted(&settings));
     let plan = plan.unwrap().0;
-    let by = Matcher::<Badge>::new(&plan).unwrap();
+    let by = Matcher::<Badge>::new(&plan, &Loaded::new()).unwrap();
     for row in dice.of::<Badge>(40) {
       let has = labels.iter().any(|label| row.label_ids.contains(&label.id));
       assert_eq!(by.matches(&row), has, "{row:?}");
@@ -146,7 +193,9 @@ fn a_sign_above_the_highest_limb_is_a_bit() {
       bits: bits.clone(),
       ..Badge::default()
     };
-    Matcher::<Badge>::new(&plan).unwrap().matches(&row)
+    Matcher::<Badge>::new(&plan, &Loaded::new())
+      .unwrap()
+      .matches(&row)
   };
   let all = |mask: &Wide| {
     let tests = [
@@ -240,7 +289,7 @@ fn meet_nothing<E: Entity>(request: impl Into<Request<E>>) {
   if Meta::of::<E>().is_guarded() {
     plan.waive("a test").unwrap()
   }
-  let by = Matcher::<E>::new(&plan).unwrap();
+  let by = Matcher::<E>::new(&plan, &Loaded::new()).unwrap();
   assert!(!by.matches(&Wrong(PhantomData)), "{plan:#?}")
 }
 
@@ -274,7 +323,9 @@ fn rows_of_a_relation_are_not_at_hand() {
   let needs = |filter| {
     let mut plan = trusted::<Issue>(filter).unwrap();
     plan.waive("a test").unwrap();
-    let why = Matcher::<Issue>::new(&plan).map(drop).unwrap_err();
+    let why = Matcher::<Issue>::new(&plan, &Loaded::new())
+      .map(drop)
+      .unwrap_err();
     format!("{why}")
   };
   let why = needs(Issue::PROJECT.then(Project::NAME).eq("a".into()));
@@ -289,7 +340,7 @@ fn a_test_on_a_key_of_an_order_is_refused() {
   for filter in [no(), !no(), Issue::TITLE.is_null(), !Issue::TITLE.is_null()] {
     let mut plan = on_a_key(trusted::<Issue>(filter).unwrap());
     plan.waive("a test").unwrap();
-    let why = Matcher::<Issue>::new(&plan).map(drop);
+    let why = Matcher::<Issue>::new(&plan, &Loaded::new()).map(drop);
     let not_yet = NotYetRejection::new("a condition on a sort key");
     assert_eq!(why, Err(Rejection::NotYet(not_yet)))
   }

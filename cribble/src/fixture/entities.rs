@@ -1,6 +1,9 @@
 //! Entities written by hand: between them, one of each shape that a member or a relation can have.
 use crate::{enums::*, guard::*, ops, path::*, *};
-use core::marker::PhantomData;
+use core::{
+  marker::PhantomData,
+  sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
 use std::{boxed::Box, string::String, vec::Vec};
 
 /// A small source of numbers that is the same in every run.
@@ -16,6 +19,100 @@ impl Dice {
 
   pub(crate) fn of<T: Held>(&mut self, n: usize) -> Vec<T> {
     (0..n).map(|_| T::some(self)).collect()
+  }
+}
+
+/// What `each` of a row by hand does with its elements, and what it says then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Loop {
+  /// As it should: it stops at the first true, and says whether there was one.
+  Right,
+  /// It goes on, and says that.
+  OnRight,
+  /// It goes on, and says that nothing was true.
+  OnFalse,
+  /// It goes on, and says what the last one was.
+  OnLast,
+  /// It goes on, and says that there is no collection.
+  OnNone,
+  /// It stops, and says that nothing was true.
+  StopFalse,
+  /// It stops, and says that there is no collection.
+  StopNone,
+  /// It says that one was true, always.
+  True,
+}
+
+impl Loop {
+  pub(crate) const ALL: [Self; 8] = [
+    Self::Right,
+    Self::OnRight,
+    Self::OnFalse,
+    Self::OnLast,
+    Self::OnNone,
+    Self::StopFalse,
+    Self::StopNone,
+    Self::True,
+  ];
+
+  /// Whether it says that there is no collection, though it shows one.
+  pub(crate) const fn is_none(self) -> bool {
+    matches!(self, Self::OnNone | Self::StopNone)
+  }
+
+  fn each(self, ids: &[i64], f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    let one = |id: &i64| f(Cell::Value(Number::int((*id).into()).into()));
+    let goes_on = matches!(
+      self,
+      Self::OnRight | Self::OnFalse | Self::OnLast | Self::OnNone
+    );
+    let (met, last) = if goes_on {
+      let said: Vec<bool> = ids.iter().map(one).collect();
+      (said.contains(&true), said.last() == Some(&true))
+    } else {
+      let met = ids.iter().any(one);
+      (met, met)
+    };
+    match self {
+      Self::Right | Self::OnRight => Some(met),
+      Self::OnLast => Some(last),
+      Self::OnFalse | Self::StopFalse => Some(false),
+      Self::OnNone | Self::StopNone => None,
+      Self::True => Some(true),
+    }
+  }
+}
+
+/// A row by hand of an entity whose member 0 is its key, here 1, and whose member 1 is a list of ids.
+pub(crate) struct Listed<E>(
+  pub(crate) &'static [i64],
+  pub(crate) Loop,
+  PhantomData<fn() -> E>,
+);
+
+impl<E> Listed<E> {
+  pub(crate) const fn new(ids: &'static [i64], how: Loop) -> Self {
+    Self(ids, how, PhantomData)
+  }
+}
+
+impl<E: Members> Row for Listed<E> {
+  type Of = E;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 => Cell::Value(Number::int(1).into()),
+      1 => Cell::List,
+      _ => Cell::Null,
+    }
+  }
+
+  fn each(&self, member: u16, f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    if member == 1 {
+      self.1.each(self.0, f)
+    } else {
+      None
+    }
   }
 }
 
@@ -100,6 +197,7 @@ macro_rules! held {
 }
 
 held! {
+  bool, dice => dice.roll(2) == 0;
   i64, dice => dice.roll(4) as i64;
   f64, dice => dice.roll(4) as f64 / 2.0;
   String, dice => TEXTS[dice.roll(TEXTS.len() as u64) as usize].into();
@@ -314,7 +412,9 @@ macro_rules! by_tenant {
   })* };
 }
 
-by_tenant!(Project Issue Desk User);
+pub(crate) use by_tenant;
+
+by_tenant!(Project Issue Desk User Key);
 
 members!(Project: NeedsGuard<Viewer> {
   0 ID id: i64 => i64, Never;
@@ -633,6 +733,40 @@ impl Guarded for Memo {
   }
 }
 
+// Its guard asks for the keys that a viewer does not see, and one of them hides it if it is sealed. So
+// it is seen where those keys are asked for as they are, and hidden keys stand behind one that is seen.
+members!(Vault: NeedsGuard<Viewer> {
+  0 ID id: i64 => i64, Never;
+} [Vault::KEYS]);
+
+keyed!(Vault, i64, (ID: i64));
+
+impl Vault {
+  pub(crate) const KEYS: Link<Vault, Key, Many> = Key::VAULT.back(0, "keys");
+}
+
+impl Guarded for Vault {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    Vault::KEYS.none(Key::TENANT.ne(by.tenant).and(Key::SEALED.eq(true)))
+  }
+}
+
+members!(Key: NeedsGuard<Viewer> {
+  0 ID id: i64 => i64, Never;
+  1 VAULT_ID vault_id: Option<i64> => i64, Maybe;
+  2 TENANT tenant: i64 => i64, Never;
+  3 SEALED sealed: bool => bool, Never;
+} [Key::VAULT]);
+
+keyed!(Key, i64, (ID: i64));
+
+impl Key {
+  pub(crate) const VAULT: Link<Key, Vault, One> =
+    Link::reference(0, "vault", &[pair(Key::VAULT_ID, Vault::KEY.0)]);
+}
+
 // Its guard asks nothing of the heap.
 members!(Sprint: NeedsGuard<Viewer> {
   0 ID id: i64 => i64, Never;
@@ -818,4 +952,89 @@ impl Word {
   );
   pub(crate) const ALIKE: Link<Word, Word, Many> =
     Link::join(1, "alike", &[pair(Word::TEXT, Word::TEXT)]);
+}
+
+/// A row that counts how often it is read.
+pub(crate) struct Counted<'a, E>(pub(crate) E, pub(crate) &'a AtomicUsize);
+
+impl<E: Row> Row for Counted<'_, E> {
+  type Of = E::Of;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    self.1.fetch_add(1, Relaxed);
+    self.0.cell(member)
+  }
+
+  fn each(&self, member: u16, f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    self.1.fetch_add(1, Relaxed);
+    self.0.each(member, f)
+  }
+}
+
+/// Of these paths none says what stands there.
+pub(crate) mod odd {
+  use super::*;
+  use std::{string::String, vec::Vec};
+
+  members!(Near: Ready {
+    0 ID id: i64 => i64, Never;
+    1 SPAN span: Option<Span> => Whole<Span>, Maybe;
+  } [Near::MORE, Near::OTHER, Near::NOWHERE, Near::ALIKE, Near::IN_LIST]);
+  members!(Odd: Ready {
+    0 ID id: i64 => i64, Never;
+    1 AT at: i64 => i64, Never;
+    2 NAME name: String => String, Never;
+    3 SHIFT shift: Shift => Whole<Shift>, Never;
+    4 IDS ids: Vec<i64> => List<i64>, Never;
+    5 TOKEN token: Secret => Secret, Never;
+    6 SPANS spans: Vec<Span> => List<Whole<Span>>, Never;
+  } [Odd::FEWER, Odd::LISTED, Odd::PASSED, Odd::HIDDEN, Odd::HIDES]);
+  keyed!(Near, i64, (ID: i64));
+  keyed!(Odd, i64, (ID: i64));
+
+  impl Near {
+    pub(crate) const MORE: Link<Near, Odd, Many> = Link::join(
+      0,
+      "more",
+      &[pair(Near::SPAN, Path::<Odd, Whole<Span>>::new(1))],
+    );
+    pub(crate) const OTHER: Link<Near, Odd, Many> =
+      Link::join(1, "other", &[pair(Near::ID, Path::<Odd, i64>::new(2))]);
+    pub(crate) const NOWHERE: Link<Near, Odd, Many> =
+      Link::join(2, "nowhere", &[pair(Near::ID, Path::<Odd, i64>::new(9))]);
+    /// Another composite, which has as many members.
+    pub(crate) const ALIKE: Link<Near, Odd, Many> = Link::join(
+      3,
+      "alike",
+      &[pair(Near::SPAN, Path::<Odd, Whole<Span>>::new(3))],
+    );
+    /// Many values on the far side.
+    pub(crate) const IN_LIST: Link<Near, Odd, Many> =
+      Link::join(4, "in_list", &[pair(Near::ID, Path::<Odd, i64>::new(4))]);
+  }
+
+  impl Odd {
+    pub(crate) const FEWER: Link<Odd, Near, Many> = Link::join(
+      0,
+      "fewer",
+      &[pair(Path::<Odd, Whole<Span>>::new(1), Near::SPAN)],
+    );
+    /// Many values on this side.
+    pub(crate) const LISTED: Link<Odd, Near, Many> =
+      Link::join(1, "listed", &[pair(Path::<Odd, i64>::new(4), Near::ID)]);
+    /// A way through a collection, as if it were a composite.
+    pub(crate) const PASSED: Link<Odd, Near, Many> = Link::join(
+      2,
+      "passed",
+      &[pair(
+        Path::<Odd, Whole<Span>>::new(6).then(Span::TO),
+        Near::ID,
+      )],
+    );
+    /// Nothing can be asked of the member, on this side and on the far one.
+    pub(crate) const HIDDEN: Link<Odd, Odd, Many> =
+      Link::join(3, "hidden", &[pair(Path::<Odd, String>::new(5), Odd::NAME)]);
+    pub(crate) const HIDES: Link<Odd, Odd, Many> =
+      Link::join(4, "hides", &[pair(Odd::NAME, Path::<Odd, String>::new(5))]);
+  }
 }

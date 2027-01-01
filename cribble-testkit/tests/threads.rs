@@ -125,7 +125,7 @@ fn a_query_goes_where_its_context_and_its_memory_can() {
   is_not!(Sync: Checked<Task>, Waiting, There, Checked<Label, Ready, Rc<Global>>);
   // whoever reads rows by it holds no context
   fn read<T: Send + Sync>() {}
-  read::<Matcher<'static, Task>>()
+  read::<Matcher<'static, 'static, Task>>()
 }
 
 #[test]

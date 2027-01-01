@@ -697,6 +697,11 @@ pub trait Guarded: Entity<Guarding = NeedsGuard<Self::By>> {
   type By: Clone + 'static;
 
   /// The condition that every row meets which is ever seen.
+  ///
+  /// A relation in a guard reads rows as they are, and does not ask the guard of their own entity: two
+  /// guards could ask each other for ever. `Issue::PROJECT.is_found()` says there that the project
+  /// exists, and not that the viewer may see it. For that, say what its guard says:
+  /// `Issue::PROJECT.is(Project::TENANT.eq(by.tenant))`.
   fn guard(by: &Self::By) -> Filter<Self>;
 
   #[doc(hidden)]
@@ -720,6 +725,11 @@ pub trait GuardIn: Entity<Guarding = NeedsGuard<Self::By>> {
 
   /// The condition that every row meets which is ever seen:
   /// `Issue::TEAM.within(memory).eq(by.team)`.
+  ///
+  /// A relation in a guard reads rows as they are, and does not ask the guard of their own entity: two
+  /// guards could ask each other for ever. `Issue::PROJECT.is_found()` says there that the project
+  /// exists, and not that the viewer may see it. For that, say what its guard says:
+  /// `Issue::PROJECT.is(Project::TENANT.eq(by.tenant))`.
   fn guard_in<'m>(by: &Self::By, memory: Memory<'m>) -> Filter<Self, Memory<'m>>;
 }
 
