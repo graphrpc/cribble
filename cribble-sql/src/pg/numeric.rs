@@ -104,9 +104,8 @@ pub fn read_numeric<'r, A: Allocator + Clone>(
   // Validate every base-10000 digit and verify that no non-zero fractional digit lies past dscale.
   let mut first_nz: Option<u16> = None;
   let mut last_nz: u16 = 0;
-  for (i, chunk) in body.chunks_exact(2).enumerate() {
+  for (i, &pair) in body.as_chunks::<2>().0.iter().enumerate() {
     let idx = u16::try_from(i).map_err(|_| ReadError::Length)?;
-    let pair: [u8; 2] = chunk.try_into().map_err(|_| ReadError::Length)?;
     let digit = u16::from_be_bytes(pair);
     if digit >= BASE {
       return Err(ReadError::Digit);
@@ -470,11 +469,11 @@ fn wire_digit(body: &[u8], idx: usize) -> u16 {
 }
 
 const fn trailing_decimal_zeros(digit: u16) -> u32 {
-  if digit % 1000 == 0 {
+  if digit.is_multiple_of(1000) {
     3
-  } else if digit % 100 == 0 {
+  } else if digit.is_multiple_of(100) {
     2
-  } else if digit % 10 == 0 {
+  } else if digit.is_multiple_of(10) {
     1
   } else {
     0
