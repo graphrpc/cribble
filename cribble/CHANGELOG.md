@@ -43,3 +43,4 @@
 - The names of an enum's values, and their earlier ones, are held to what the names of types and members are: an empty one, or one with a control character, does not compile.
 - `Holds::with_all_bits` says that a `u64` uses all its bits, as a hash does, and `#[cribble(all_bits)]` says it on a member or on a type. Nothing in cribble goes by it: it is for whoever chooses a column.
 - With the feature `serde_1`, every shipped input, `Direction`, `Nulls` and `Paging` implement `Serialize` and `Deserialize` for the default allocator, leaving absent fields out, keeping nulls for the gate, refusing unknown and duplicate fields by name, and printing no client value in an error.
+- `#[derive(cribble::FilterInput)]`, and `#[cribble(filter = ..)]` on `Entity` and `Composite` for `Filterable`.
