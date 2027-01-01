@@ -258,7 +258,7 @@ impl<A: Allocator + Clone> Reading<A> {
     on: On,
     read: impl FnOnce(&mut Reader<'_, At, A>) -> T,
   ) -> Option<T> {
-    self.entry(on, read, |made, from| {
+    self.entry(on.under(Ask::Not), read, |made, from| {
       made.one(from)?;
       made.not(from)?;
       // denied twice it is itself, and several conditions are the conditions
@@ -277,7 +277,7 @@ impl<A: Allocator + Clone> Reading<A> {
     mem::swap(&mut self.made.nodes, &mut or.nodes);
     or.empty = false;
     let n = &mut or.filters;
-    let out = self.entry(on, read, |made, from| {
+    let out = self.entry(on.under(Ask::Or), read, |made, from| {
       *n += 1;
       made.either(from, *n)
     });

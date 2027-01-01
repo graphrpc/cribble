@@ -92,7 +92,8 @@ pub trait FilterInput {
   /// Hands over each field, beside the member that it is about.
   fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Self::Of, A>);
 
-  /// Whether this filter is absent and says nothing at all.
+  /// Whether this stands for no filter at all, as [`Presence::Absent`] does. A filter that is
+  /// there is never absent, though it say nothing: one with no field set matches every row.
   fn is_absent(&self) -> bool {
     false
   }
@@ -163,7 +164,8 @@ pub trait Operators<'t, At> {
   /// Hands over each operator.
   fn read<A: Allocator + Clone>(&'t self, r: &mut Reader<'_, At, A>);
 
-  /// Whether this input is absent and says nothing at all.
+  /// Whether this stands for no input at all, as [`Presence::Absent`] does. An input that is
+  /// there is never absent, though it say nothing: one with no operator set matches every row.
   fn is_absent(&self) -> bool {
     false
   }
@@ -321,13 +323,26 @@ struct On {
   /// The way to the member. No step: it is the row or the element itself.
   at: Steps,
   sort: Sort,
+  /// The group or quantifier that opened this level, if any.
+  under: Option<Ask>,
 }
 
 impl On {
   const ROW: Self = Self::new(Steps::NONE, Sort::Row);
 
   const fn new(at: Steps, sort: Sort) -> Self {
-    Self { at, sort }
+    Self {
+      at,
+      sort,
+      under: None,
+    }
+  }
+
+  pub(super) const fn under(self, ask: Ask) -> Self {
+    Self {
+      under: Some(ask),
+      ..self
+    }
   }
 
   /// What a null in place of all of it would ask.
@@ -446,7 +461,9 @@ impl<E, A: Allocator + Clone> Group<'_, E, A> {
   pub fn entry<T>(&mut self, read: impl FnOnce(&mut Reader<'_, E, A>) -> T) -> Option<T> {
     match &mut self.or {
       Some(or) => self.reading.either(or, self.on, read),
-      None => self.reading.entry(self.on, read, |_, _| Ok(())),
+      None => self
+        .reading
+        .entry(self.on.under(Ask::And), read, |_, _| Ok(())),
     }
   }
 }
@@ -510,6 +527,7 @@ impl<'r, At, A: Allocator + Clone> Reader<'r, At, A> {
   /// It is refused, by the member's name and the operator's, once the policy has let the member be
   /// asked. The word may be one that nothing here has.
   pub fn null(&mut self, of: Option<Ask>) {
+    let of = of.or(self.on.under);
     let usage = of.map_or(self.on.whole(), |ask| self.on.usage(ask));
     self.wrong(usage, Fault::Null(of))
   }
@@ -623,7 +641,8 @@ impl<E: Members, A: Allocator + Clone> Reader<'_, E, A> {
     }
   }
 
-  /// One of these filters holds at least. None of them: no row. An empty filter is every row.
+  /// One of these filters holds at least. None of them: no row. Absent entries are left out, so
+  /// one whose entries are all absent matches no row; an empty filter is every row.
   pub fn or(&mut self, of: &Presence<Vec<impl FilterInput<Of = E>, impl Allocator>>) {
     if let Some(of) = self.there(of, Ask::Or) {
       let (on, reading) = (self.on, &mut *self.reading);
@@ -1212,7 +1231,7 @@ macro_rules! many {
         if self.is_over() {
           return None;
         }
-        let on = On::new(self.on.at, Sort::Count);
+        let on = On::new(self.on.at, Sort::Count).under(Ask::Count);
         Some(self.reading.level(on, read))
       }
     }
@@ -1263,7 +1282,13 @@ impl<At, A: Allocator + Clone> Reader<'_, At, A> {
     sort: Sort,
     read: impl FnOnce(&mut Reader<'_, One, A>) -> T,
   ) -> Option<T> {
-    let one = On::new(Steps::NONE, sort);
+    let ask = match how {
+      (Quant::Any, false) => Ask::Any,
+      (Quant::All, false) => Ask::All,
+      (Quant::Any, true) => Ask::None,
+      _ => Ask::Is,
+    };
+    let one = On::new(Steps::NONE, sort).under(ask);
     self.reading.each(self.on.at, how, one, read)
   }
 
