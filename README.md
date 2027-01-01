@@ -1,6 +1,22 @@
-# cribble
+<div align="center">
 
-Typed queries over your own Rust structs: filter, order and page them, in memory or in a database.
+<img alt="cribble" src="https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.png" height="140">
+
+<h1>cribble</h1>
+
+[![GitHub][github-badge]][github-url]
+[![Crates.io][crates-badge]][crates-url]
+[![Docs.rs][docs-badge]][docs-url]
+[![CI][ci-badge]][ci-url]
+[![License][license-badge]](#license)
+
+**Typed queries over your own Rust structs: filter, order, and page them in memory or in a database.**
+
+`no_std`-capable, policy-checked query algebra with drift-free cursor pagination and zero runtime lock-in.
+
+</div>
+
+---
 
 > **Status:** early version (`0.0.1`); the interface changes without notice.
 >
@@ -25,7 +41,9 @@ Typed queries over your own Rust structs: filter, order and page them, in memory
 | [`cribble-rusqlite`](https://github.com/graphrpc/cribble/tree/main/cribble-rusqlite) | adapter for rusqlite (unpublished; planned) |
 | [`cribble-derive`](https://github.com/graphrpc/cribble/tree/main/cribble-derive), [`cribble-codegen`](https://github.com/graphrpc/cribble/tree/main/cribble-codegen), [`cribble-model`](https://github.com/graphrpc/cribble/tree/main/cribble-model) | the derives, the items they make, and the rules for names |
 
-cribble needs Rust 1.100 or later.
+## MSRV
+
+MSRV: **1.100** (Edition 2024).
 
 ## License
 
@@ -35,3 +53,14 @@ Dual-licensed under either of:
 - MIT License ([LICENSE-MIT](https://github.com/graphrpc/cribble/blob/main/LICENSE-MIT))
 
 at your option.
+
+[github-badge]: https://img.shields.io/badge/github-graphrpc%2Fcribble-6E5A78?style=flat-square&logo=github&logoColor=F4B8C8&labelColor=2B222C
+[crates-badge]: https://img.shields.io/crates/v/cribble?style=flat-square&logo=rust&logoColor=F4B8C8&label=crates.io&labelColor=2B222C&color=C88AA4
+[docs-badge]: https://img.shields.io/docsrs/cribble?style=flat-square&logo=docsdotrs&logoColor=F4B8C8&label=docs.rs&labelColor=2B222C&color=869BB8
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/graphrpc/cribble/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=F4B8C8&label=ci&labelColor=2B222C
+[license-badge]: https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5A4B61?style=flat-square&labelColor=2B222C
+
+[github-url]: https://github.com/graphrpc/cribble
+[crates-url]: https://crates.io/crates/cribble
+[docs-url]: https://docs.rs/cribble
+[ci-url]: https://github.com/graphrpc/cribble/actions/workflows/ci.yml
