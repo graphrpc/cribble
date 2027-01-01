@@ -93,6 +93,11 @@ impl fmt::Display for TokenFault {
 
 /// Why a question is not asked. It names the member, what was wanted and the way out, and it may go
 /// to whoever asked: it shows no value but the number of one that an enum does not know.
+///
+/// [`NeedsRows`](Self::NeedsRows) and [`Unpaired`](Self::Unpaired) are the exceptions, and so is whatever
+/// [`Checked::guard`](crate::Checked::guard) says of a guard that cannot be made. They are the server's
+/// own faults and nothing for a client: the relation may be one that only a guard passes, and its name
+/// says what the guard looks at.
 #[vitrina::variants(suffix = Rejection, view(new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, View)]
 #[view(unwrap, try_unwrap)]
@@ -217,9 +222,16 @@ pub enum Rejection {
     /// The member or the relation.
     field: FieldPath,
   },
-  /// The rows of this relation are needed, and are not at hand.
+  /// The rows of this relation are needed, and are not at hand. It is not for a client.
   NeedsRows {
     /// The member or the relation.
+    field: FieldPath,
+  },
+  /// The two sides of a relation are no pairs: a path in it says another type than its member has, or
+  /// there is no such member, or the type that lists it is not the one that states it.
+  /// [`check_row`](crate::check_row) finds it in a test. It is not for a client.
+  Unpaired {
+    /// The relation.
     field: FieldPath,
   },
   /// One value is wanted, and this leads to many.
@@ -405,6 +417,11 @@ impl fmt::Display for Rejection {
       Self::NeedsRows(NeedsRowsRejection { field }) => {
         write!(f, "the rows of `{field}` are needed, and are not here")
       }
+      Self::Unpaired(UnpairedRejection { field }) => write!(
+        f,
+        "the two sides of `{field}` do not match: a path in it says another type than its member has, \
+         or it is the relation of another type"
+      ),
       Self::NotOne(NotOneRejection { field }) => write!(
         f,
         "`{field}` leads to many values, and one is wanted: ask through `any`, `all` or `count`"

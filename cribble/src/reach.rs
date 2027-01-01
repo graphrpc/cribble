@@ -1,7 +1,10 @@
 //! A relation as a query passes it.
 use crate::{
-  Cell, FieldPath, ListKind, MemberMeta, Meta, RawLink, RawPair, Rejection, Steps, field::step,
-  path::Hop, rejection::NotOneRejection,
+  Cell, FieldPath, ListKind, MemberMeta, Meta, RawLink, RawPair, Rejection, Steps,
+  check::is_paired,
+  field::step,
+  path::Hop,
+  rejection::{NotOneRejection, UnpairedRejection},
 };
 use vitrina::View;
 
@@ -127,6 +130,22 @@ impl Reach {
     let back = self.raw.is_back();
     (self.side(!back), self.side(back))
   }
+
+  /// The same, refused where they are no pairs: a path by hand can say another type than its member
+  /// has, or name one that is not there, and a list by hand can have the relation of another type.
+  /// Then the values of one side are not those of the other.
+  pub(crate) fn paired(&self) -> Result<(Side, Side), Rejection> {
+    let lists = follow(self.from, self.prefix);
+    if !lists.is_some_and(|of| is_paired(of, self.raw)) {
+      return Err(self.unpaired());
+    }
+    Ok(self.sides())
+  }
+
+  /// Why it is refused then.
+  pub(crate) fn unpaired(&self) -> Rejection {
+    Rejection::Unpaired(UnpairedRejection::new(self.path()))
+  }
 }
 
 /// Two are one relation if they leave one type by one way: an address says nothing.
@@ -197,7 +216,9 @@ pub(crate) fn member(of: &'static Meta, at: Steps) -> Option<&'static MemberMeta
 }
 
 impl Cell<'_> {
-  /// Goes through the collection at the end of that way, as [`Row::each`](crate::Row::each) does.
+  /// Goes through the collection at the end of that way, as [`Row::each`](crate::Row::each) does. What
+  /// `f` said is the answer, and not what the row says of its own loop, or a row by hand could open its
+  /// guard: `f` is not asked again once it returned true.
   pub(crate) fn each(self, way: Steps, f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
     let (before, Hop::Member(n)) = last(way)? else {
       return None;
@@ -205,6 +226,15 @@ impl Cell<'_> {
     let Cell::Row(row) = self.at(before) else {
       return None;
     };
-    row.each(n, f)
+    let mut met = false;
+    let there = row.each(n, &mut |one| {
+      met = met || f(one);
+      met
+    });
+    if met {
+      Some(true)
+    } else {
+      there.map(|_| false)
+    }
   }
 }

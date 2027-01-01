@@ -238,6 +238,13 @@ impl RawLink {
     if self.back { self.root() } else { self.to() }
   }
 
+  /// Whether that type states it, and it is passed from there. A type by hand can list the relation of
+  /// another, whose numbers are other members here.
+  pub(crate) fn is_of(&self, of: &'static Meta) -> bool {
+    let from = if self.back { self.to() } else { self.root() };
+    from == of && (self.by)() == of
+  }
+
   /// Whether the policy is told that it is restricted.
   ///
   /// Its own word decides. Without one it is restricted where the type that states it is closed, and
@@ -310,6 +317,9 @@ impl Meta {
 
 /// A relation from `S` to rows of `T`. `M` says to how many: to [`One`] or to [`Many`]. `A` is the
 /// memory of the filters that its operators make, as a path's is.
+///
+/// Its operators speak of visible rows: those that the guard of `T` lets pass. That is so in a question.
+/// In a [guard](crate::Guarded::guard) they read rows as they are, and each row counts.
 ///
 /// Whatever makes one panics, and so a constant does not compile, where its pairs do not name what
 /// they have to, or where a way gets more than eight steps.
@@ -428,7 +438,8 @@ impl<S: Members, T: Entity> Link<S, T, One> {
 
 impl<S: Members, T: Entity> Link<S, T, Many> {
   /// A stored list of references: each element is the target's whole key, or a composite that holds
-  /// it. The pairs start at the element, `Issue::LABEL_IDS.item()`.
+  /// it. The pairs start at the element, `Issue::LABEL_IDS.item()`. A row that two elements name is there
+  /// twice, and counts twice.
   pub const fn references<L: Shape, O, N: Stored>(
     number: u16,
     name: &'static str,
