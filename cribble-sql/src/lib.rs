@@ -30,6 +30,9 @@ mod index;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod name;
 mod param;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[doc(hidden)]
+pub mod pg;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod samples;
 #[cfg(any(feature = "std", feature = "alloc"))]
