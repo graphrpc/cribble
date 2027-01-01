@@ -33,6 +33,10 @@ mod param;
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[doc(hidden)]
 pub mod pg;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod profile;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod query_error;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod samples;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -70,6 +74,8 @@ pub use {
   form::{Encoded, LengthMisfit, LongMisfit, Misfit, Unfit},
   index::Index,
   name::{Name, TableName},
+  profile::TableProfile,
+  query_error::{QueryError, QueryReason},
   schema::{BadLine, BadSchema, CheckError, Checks, NeedsError, Schema},
   table::{Part, Table},
   tables::{Builder, Tables},

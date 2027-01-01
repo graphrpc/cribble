@@ -1,7 +1,11 @@
 use crate::sealed::Sealed;
 #[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{Storage, sqlite};
+#[cfg(any(feature = "std", feature = "alloc"))]
 use core::cmp::Ordering;
 use core::fmt;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use cribble::{Op, Reason};
 use vitrina::View;
 
 /// The database that a text is written for.
@@ -10,7 +14,8 @@ pub trait Dialect: Sealed + Copy + Default + fmt::Debug + 'static {
   const ENGINE: Engine;
 }
 
-/// SQLite, from 3.41 on.
+/// SQLite, from 3.46.1 on, but for 3.51.0 and 3.51.1, which answer some questions with `EXISTS`
+/// wrongly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sqlite;
 
@@ -55,5 +60,12 @@ impl Engine {
   pub(crate) fn order_tables(self, a: (Option<&str>, &str), b: (Option<&str>, &str)) -> Ordering {
     let parts = self.order_parts(a.0, b.0);
     parts.then_with(|| self.order(a.1, b.1))
+  }
+
+  /// Whether it does that with a column of this form exactly as cribble does it in memory.
+  pub(crate) fn answers(self, form: Storage, op: Op) -> Result<(), Reason> {
+    match self {
+      Self::Sqlite => sqlite::answers(form, op),
+    }
   }
 }
