@@ -38,12 +38,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: SQLite is 3.41 or later
+      # The runner's own is older than what cribble writes for.
+      - name: SQLite 3.46.1 in place of Python's own
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/sqlite.sh" 3.46.1 "$RUNNER_TEMP/sqlite"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite" >> "$GITHUB_ENV"
+      - name: Python has it
         run: |
           python3 -c '
           import sqlite3, sys
           print("Python", sys.version, "with SQLite", sqlite3.sqlite_version)
-          sys.exit(sqlite3.sqlite_version_info < (3, 41))'
+          sys.exit(sqlite3.sqlite_version != "3.46.1")'
       - name: Every answer is the evaluator's
         run: python3 ${{ matrix.script }}
       - name: Every error that is put back is seen

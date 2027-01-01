@@ -59,7 +59,8 @@ pub enum Fault {
     /// Why it cannot have it.
     why: Unfit,
   },
-  /// A null that no column shows, and nobody says how it is told.
+  /// A null that no column shows, and nobody says how it is told. What is derived shows none, and
+  /// where a table has nothing else of a composite, only `presence` says it.
   NoPresence(Place),
   /// A word that says nothing where it stands.
   Idle {
@@ -238,7 +239,8 @@ impl fmt::Display for Fault {
       Self::NoPresence(place) => write!(
         f,
         "{place} can be null, and no column shows it: `presence` gives it one that does, and by \
-         `null_when_empty` it is null where nothing is in it"
+         `null_when_empty` it is null where nothing is in it, if this table has more of it than \
+         what is derived"
       ),
       Self::Idle(IdleFault { place, word }) => {
         write!(f, "{place}: `{word}` says nothing here: ")?;
@@ -422,6 +424,7 @@ impl Fault {
     };
     match self {
       Self::Unfit(_) | Self::Unlike(_) => word.is_stored(),
+      Self::NoPresence(_) => word.is_null_when_empty(),
       Self::Lacked(_) => word.is_lacks(),
       Self::SameTable(_) => word.is_table(),
       Self::SameColumn(_) | Self::SameCheck(_) => names(),
@@ -433,9 +436,9 @@ impl Fault {
   /// The members of which it tells.
   pub(crate) fn members(&self) -> impl Iterator<Item = FieldPath> {
     let two = match self {
-      Self::Unfit(UnfitFault { place, .. }) | Self::Lacked(LackedFault { place, .. }) => {
-        [place.member, None]
-      }
+      Self::Unfit(UnfitFault { place, .. })
+      | Self::Lacked(LackedFault { place, .. })
+      | Self::NoPresence(place) => [place.member, None],
       Self::Unlike(UnlikeFault { mine, its, .. }) => [Some(mine.member), Some(its.member)],
       Self::SameColumn(SameColumnFault { place, other })
       | Self::SameCheck(SameCheckFault { place, other }) => [place.member, Some(*other)],

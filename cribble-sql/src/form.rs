@@ -21,7 +21,9 @@ pub use crate::{
   sqlite::constraint::{CheckName, condition, is_checked},
   text::Text,
 };
+pub use fit::mask;
 
+mod fit;
 #[cfg(test)]
 mod tests;
 
@@ -734,23 +736,31 @@ impl Form {
     } else {
       self.of.holds
     };
-    let kept;
-    let n = if to.bits().is_none() || n.scale() == to.scale() {
-      n
-    } else {
-      kept = match n.fit_in(to, alloc.clone())? {
-        Fit::Exact(n) => n,
-        Fit::Between(_) => return Err(Misfit::Finer),
-        _ => return Err(Misfit::Range),
-      };
-      kept.as_number()
-    };
-    if !is_held(&n, self.of.holds) {
+    if to.bits().is_none() || n.scale() == to.scale() {
+      return self.cell(n, self.of.holds, alloc);
+    }
+    match n.fit_in(to, alloc.clone())? {
+      Fit::Exact(n) => self.cell(n.as_number(), self.of.holds, alloc),
+      Fit::Between(_) => Err(Misfit::Finer),
+      _ => Err(Misfit::Range),
+    }
+  }
+
+  /// The cell of a number that has the scale of its column. [`Misfit::Range`]: it is none of those
+  /// that are held, or the column has no room for it.
+  fn cell<'v, A: Allocator + Clone>(
+    &self,
+    n: Number<'_>,
+    held: Holds,
+    alloc: A,
+  ) -> Result<Cell<'v, A>, Misfit> {
+    if !is_held(&n, held) {
       return Err(Misfit::Range);
     }
     match self.storage {
       Storage::TextNumber => Ok(Cell::Text(spell(&n, alloc)?)),
       Storage::Ordered(_) | Storage::Decimal(_) => {
+        let form = self.storage.holds().ok_or(Misfit::Range)?;
         let len = stored::len(form).ok_or(Misfit::Range)?;
         let mut cell = BytesMut::new_in(alloc);
         cell.try_resize(len, 0).map_err(|_| Misfit::OutOfMemory)?;
