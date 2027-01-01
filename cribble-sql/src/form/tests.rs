@@ -46,16 +46,16 @@ fn values(of: &str) -> Values {
   }
 }
 
-fn form(of: &str, word: &str) -> Form {
+pub(super) fn form(of: &str, word: &str) -> Form {
   let named = word.parse().unwrap();
   values(of).form(Some(named), SetWide::default()).unwrap()
 }
 
-fn number(text: &str) -> NumberBuf {
+pub(super) fn number(text: &str) -> NumberBuf {
   NumberBuf::parse(text, u32::MAX).unwrap()
 }
 
-fn shown(param: Param<'_>) -> String {
+pub(super) fn shown(param: Param<'_>) -> String {
   match param {
     Param::Null => "null".into(),
     Param::I64(v) => format!("integer {v}"),
@@ -411,9 +411,10 @@ fn the_nearer_word() {
 }
 
 /// How SQLite sorts two cells of one class.
-fn by_cell(a: Param<'_>, b: Param<'_>) -> Ordering {
+pub(super) fn by_cell(a: Param<'_>, b: Param<'_>) -> Ordering {
   match (a, b) {
     (Param::I64(a), Param::I64(b)) => a.cmp(&b),
+    (Param::F64(a), Param::F64(b)) => a.partial_cmp(&b).unwrap(),
     (Param::Bytes(a), Param::Bytes(b)) => a.cmp(b),
     (Param::Text(a), Param::Text(b)) => a.cmp(b),
     _ => panic!("two classes in one column"),

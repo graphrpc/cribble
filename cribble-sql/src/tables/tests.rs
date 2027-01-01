@@ -309,7 +309,8 @@ fn one_set_for_each_fault() {
     builder().with(issues()),
     builder().with(issues().null_when_empty(Issue::PHONES)),
     "issue: Issue.phones can be null, and no column shows it: `presence` gives it one that does, \
-     and by `null_when_empty` it is null where nothing is in it",
+     and by `null_when_empty` it is null where nothing is in it, if this table has more of it than \
+     what is derived",
   );
   let issues = || told(issue(Table::new(ISSUES)));
   let albums = || Table::new(ALBUMS);
@@ -321,8 +322,26 @@ fn one_set_for_each_fault() {
     notes(Elements::new()),
     notes(Elements::new().presence(Album::NOTES.item(), "is_there")),
     "album: Album.notes can be null, and no column shows it: `presence` gives it one that does, \
-     and by `null_when_empty` it is null where nothing is in it",
+     and by `null_when_empty` it is null where nothing is in it, if this table has more of it than \
+     what is derived",
   );
+  // the hours of a shift are derived from what this table lacks
+  let hours = |shifts: Elements<Shift>| {
+    let shifts = shifts.lacks(Shift::START).lacks(Shift::END);
+    bare().with(logs().elements(HTTPLogLine::SHIFTS, shifts))
+  };
+  for silent in [
+    Elements::new(),
+    Elements::new().null_when_empty(HTTPLogLine::SHIFTS.item()),
+  ] {
+    one(
+      hours(silent),
+      hours(Elements::new().presence(HTTPLogLine::SHIFTS.item(), "is_there")),
+      "http_log_line: HTTPLogLine.shifts can be null, and no column shows it: `presence` gives it \
+       one that does, and by `null_when_empty` it is null where nothing is in it, if this table has \
+       more of it than what is derived",
+    )
+  }
 
   // Idle
   one(
@@ -755,8 +774,8 @@ fn all_at_once() {
 plan: Plan.id: no table lacks its key, nor that of a collection its element
 plan: Plan.project compares Plan.project_id, stored as `i64`, with Project.id, stored as `u64`: no two cells would be equal
 issue: Issue.budget cannot be stored as `i64`: that form is for other values
-issue: Issue.phones can be null, and no column shows it: `presence` gives it one that does, and by `null_when_empty` it is null where nothing is in it
-issue: Issue.home can be null, and no column shows it: `presence` gives it one that does, and by `null_when_empty` it is null where nothing is in it
+issue: Issue.phones can be null, and no column shows it: `presence` gives it one that does, and by `null_when_empty` it is null where nothing is in it, if this table has more of it than what is derived
+issue: Issue.home can be null, and no column shows it: `presence` gives it one that does, and by `null_when_empty` it is null where nothing is in it, if this table has more of it than what is derived
 issue: Issue.watches: `parent` gives 1 names, and the key has 2 columns
 issue: Issue.home.owner compares Issue.home.owner_id, stored as `i64`, with Project.id, stored as `u64`: no two cells would be equal
 issue: Issue.project compares Issue.project_id, stored as `i64`, with Project.id, stored as `u64`: no two cells would be equal
@@ -1132,6 +1151,16 @@ fn a_fault_is_told_once() {
   let wrong = |table| plan(table).stored(Plan::AMOUNT, Storage::I64);
   let view = wrong(Table::view(OLD_PLANS)).like(PLANS);
   let faults = bare().with(wrong(Table::new(PLANS))).with(view).build();
+  assert_eq!(faults.unwrap_err().len(), 2);
+  // and one that finds nothing to go by, where the other table says none
+  let (name, phone) = (Name::<Person>::new("person"), Person::PHONE);
+  let persons = Table::new(name).lacks(phone.then(Phone::KIND));
+  let persons = persons.lacks(phone.then(Phone::NUMBER));
+  let view = Table::view(Name::new("no_phone")).like(name);
+  let faults = bare()
+    .with(persons)
+    .with(view.null_when_empty(phone))
+    .build();
   assert_eq!(faults.unwrap_err().len(), 2);
 
   // of one that is like nothing in the set it is told that, and what is wrong with its own words
