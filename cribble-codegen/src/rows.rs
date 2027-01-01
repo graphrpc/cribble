@@ -1,7 +1,7 @@
 //! The items of a type with members: an entity or a composite.
 use crate::{
   CodegenError, Items,
-  head::{Head, cribble, placed, pointing, rust},
+  head::{Head, cribble, fresh_ident, placed, pointing, replace_infer, rust},
   scalar::operators,
 };
 use cribble_model::{
@@ -28,6 +28,8 @@ struct RowParts {
   vis: Visibility,
   /// The type that holds them, if they do not stand on the type itself.
   beside: Option<Ident>,
+  /// The filter type named by `filter = ..`, if any.
+  filter: Option<Type>,
   /// What the guards of its references are made from: `Inside`'s type.
   context: Option<Type>,
   /// Where the word stands that says whether a guard is needed, or what may be asked.
@@ -121,6 +123,7 @@ pub fn members(model: &Model, options: &Options) -> Result<Items, CodegenError> 
     beside: beside
       .map(|name| rust(of, "the name of a type", name))
       .transpose()?,
+    filter: None,
     context,
     asked: Span::call_site(),
     key: Span::call_site(),
@@ -333,6 +336,7 @@ fn write(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
     Sort::Composite(sort) => composite(model, parts, sort.ops(), cribble),
     _ => entity(model, parts, cribble),
   };
+  let filterable = filterable(parts, cribble);
   let (ty, at) = (&parts.head.path, pointing(parts.asked));
   let (near, here) = (placed(cribble, at), placed(ty, at));
   let checked = quote_spanned!(at=> #near::Meta::check::<#here>());
@@ -348,9 +352,31 @@ fn write(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
       #row
       #members
       #sort
+      #filterable
       const _: () = #checked;
     };
   }
+}
+
+/// `filter = F`: `Filterable<M>` for every memory `M`, at the type's defaults where `Members` stands.
+fn filterable(parts: &RowParts, cribble: &Path) -> Option<TokenStream> {
+  let mut filter = parts.filter.clone()?;
+  let of = &parts.head.path;
+  let mut avoid = TokenStream::new();
+  of.to_tokens(&mut avoid);
+  parts.head.generics.to_tokens(&mut avoid);
+  filter.to_tokens(&mut avoid);
+  cribble.to_tokens(&mut avoid);
+  let mem = fresh_ident("__M", &avoid);
+  let at = pointing(filter.span());
+  replace_infer(&mut filter, &mem);
+  let (near, here) = (placed(cribble, at), placed(of, at));
+  Some(quote_spanned! {at=>
+    #[automatically_derived]
+    impl<#mem: ::core::alloc::Allocator> #near::Filterable<#mem> for #here {
+      type Filter = #filter;
+    }
+  })
 }
 
 /// A path for each member, and each relation.

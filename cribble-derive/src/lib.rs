@@ -161,6 +161,7 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 /// | `was = "Ticket"` | a name that it had before, and has no more; once for each |
 /// | `revision = 2` | raised when the meaning of a member changes and no name does: it ends the page tokens from before |
 /// | `fields` | the constants stand on a type of their own, `IssueFields` |
+/// | `filter = IssueFilter` | implements [`Filterable`] for every memory; `filter = PlaceFilter<_>` puts the memory in place of `_` (the placeholder stands in the type itself, not in a macro) |
 /// | `allocator = A` | the parameter that names the memory of its values; the types of the members do not depend on `A` otherwise |
 /// | `crate = path` | where cribble is, if a crate hands it on under another name |
 ///
@@ -202,6 +203,7 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 ///
 /// [`Entity`]: https://docs.rs/cribble/latest/cribble/trait.Entity.html
 /// [`Field`]: https://docs.rs/cribble/latest/cribble/trait.Field.html
+/// [`Filterable`]: https://docs.rs/cribble/latest/cribble/trait.Filterable.html
 /// [`Guarded`]: https://docs.rs/cribble/latest/cribble/trait.Guarded.html
 /// [`Link`]: https://docs.rs/cribble/latest/cribble/struct.Link.html
 /// [`Members`]: https://docs.rs/cribble/latest/cribble/trait.Members.html
@@ -247,10 +249,104 @@ pub fn entity(input: TokenStream) -> TokenStream {
 /// | `ops = equal`, `ops = ordered` | it is compared as a whole, member by member; `opaque`, which is nothing, otherwise |
 /// | `range(start, end)` | it is a stretch between these two members, the end left out |
 /// | `context = Viewer` | what the guards are made from of the entities that its references lead to |
+/// | `filter = MoneyFilter` | implements [`Filterable`] for every memory; `filter = MoneyFilter<_>` puts the memory in place of `_` (the placeholder stands in the type itself, not in a macro) |
 /// | `ref(..)`, `join(..)`, `closed`, `name`, `was`, `fields`, `allocator`, `crate` | what they say on an entity |
 ///
 /// [`Field`]: https://docs.rs/cribble/latest/cribble/trait.Field.html
+/// [`Filterable`]: https://docs.rs/cribble/latest/cribble/trait.Filterable.html
 #[proc_macro_derive(Composite, attributes(cribble))]
 pub fn composite(input: TokenStream) -> TokenStream {
   items(input, cribble_codegen::derive_composite)
+}
+
+/// Implements [`FilterInput`] for a struct whose fields hold what a client may ask of an entity or
+/// a composite.
+///
+/// ```
+/// use cribble::{
+///   Entity, FilterInput, Gate, Settings,
+///   input::{Ordered, Presence, TextualOrNull},
+///   read::Reader,
+/// };
+/// use std::alloc::Allocator;
+///
+/// #[derive(Entity)]
+/// #[cribble(unguarded, filter = IssueFilter)]
+/// struct Issue {
+///   #[cribble(key)]
+///   no: i64,
+///   title: Option<String>,
+/// }
+///
+/// fn read_overdue<A: Allocator + Clone>(
+///   flag: &Presence<bool>,
+///   r: &mut Reader<'_, Issue, A>,
+/// ) {
+///   if let Presence::Value(true) = flag {
+///     r.filter(|alloc| Issue::NO.within(alloc).lt(0));
+///   }
+/// }
+///
+/// #[derive(Default, FilterInput)]
+/// #[cribble(of = Issue)]
+/// struct IssueFilter {
+///   and: Presence<Vec<IssueFilter>>,
+///   or: Presence<Vec<IssueFilter>>,
+///   not: Presence<Box<IssueFilter>>,
+///   no: Presence<Ordered<i64>>,
+///   title: Presence<TextualOrNull<String>>,
+///   #[cribble(with = read_overdue)]
+///   overdue: Presence<bool>,
+/// }
+///
+/// let settings = Settings::new();
+/// let filter = IssueFilter {
+///   no: Ordered::default().with_gt(1).into(),
+///   ..IssueFilter::default()
+/// };
+/// let query = Gate::untrusted(&settings)
+///   .check(Gate::untrusted(&settings).read(&filter))
+///   .unwrap();
+/// assert!(query.matcher().unwrap().matches(&Issue { no: 2, title: None }));
+/// ```
+///
+/// It writes [`FilterInput::read`] and nothing more: no struct, no accessor and no serde.
+/// `is_absent` is not written: a filter that is present with no field set has no condition and
+/// holds for every row, which matters in an `or` where `or: [{}]` holds for every row and only
+/// `Presence::Absent` says that there is none.
+///
+/// # On the struct
+///
+/// | Word | Says |
+/// |---|---|
+/// | `of = Issue` | the entity or composite that this filter asks about (required) |
+/// | `fields = IssueFields` | the type that holds the constants, where they do not stand on `of`; `Of` stays `Issue` |
+/// | `allocator = A` | the parameter that names the memory of this filter's own values |
+/// | `crate = path` | where cribble is, if a crate hands it on under another name |
+///
+/// # On a field
+///
+/// Each field becomes one call on [`Reader`], in field order. At most one of `at`, `with` and
+/// `skip` may stand on a field. A field switched off by `#[cfg(..)]` takes its call with it.
+///
+/// | Field or word | Calls |
+/// |---|---|
+/// | `and`, `or`, `not` | `r.and(&self.and)` and so on |
+/// | `eq`, `ne`, `is_in`, `not_in`, `is_null`, `differs_from`, `overlaps`, `encloses`, `enclosed_by` | the composite's own whole-value and range operators on `Reader`. On an entity's filter the compiler refuses these without naming the way out: a member of such a name takes `#[cribble(at = Issue::EQ)]` |
+/// | any other field | `r.member(<Of>::<CONSTANT>, &self.<field>)`, where `<CONSTANT>` is the field's name in uppercase snake case without `r#` |
+/// | `at = <path>` | `r.member(<path>, &self.<field>)`, whatever the field is called, including for any name above |
+/// | `with = <path>` | `<path>(&self.<field>, r)`, for a condition of the filter's own; it holds at every depth |
+/// | `skip` | no call, at any depth |
+///
+/// With `skip`, the service reads the field by itself; it can do so in the outermost filter alone,
+/// so a skipped field inside an `and`, an `or` or a `not` is lost, and an `or` with such a filter
+/// holds for every row; and cribble does not tell the client that it was ignored. Whoever needs the
+/// field inside a group takes `with`.
+///
+/// [`FilterInput`]: https://docs.rs/cribble/latest/cribble/trait.FilterInput.html
+/// [`FilterInput::read`]: https://docs.rs/cribble/latest/cribble/trait.FilterInput.html#tymethod.read
+/// [`Reader`]: https://docs.rs/cribble/latest/cribble/read/struct.Reader.html
+#[proc_macro_derive(FilterInput, attributes(cribble))]
+pub fn filter_input(input: TokenStream) -> TokenStream {
+  items(input, cribble_codegen::derive_filter_input)
 }

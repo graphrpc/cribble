@@ -32,6 +32,13 @@ fn a_refusal_names_the_member_and_the_way_out() {
       "`Issue.parts` has no operator of that name",
     ),
     (
+      Rejection::Null(NullRejection {
+        field: FieldPath::new(of, Steps::NONE),
+        ask: Some(Ask::And),
+      }),
+      "`Issue`, `and`: no null here. Leave it out for no condition",
+    ),
+    (
       Rejection::Null(NullRejection { field, ask }),
       "`Issue.title`, `notIn`: no null here. Leave it out for no condition; write `isNull: true` to ask for null",
     ),

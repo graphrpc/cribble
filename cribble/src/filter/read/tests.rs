@@ -2232,42 +2232,69 @@ fn absent_filters_are_skipped_and_still_counted() {
     &shifts.none(Filter::always()),
   );
 
-  // `Null` stays refused everywhere.
+  // `Null` stays refused everywhere, named by its group and without `isNull: true`.
   let gate = Gate::trusted(&Settings::new());
-  for refused in [
-    or_of(vec![Presence::Null]),
-    and_of(vec![Presence::Null]),
-    OptionalFilter {
-      not: Presence::Value(Presence::Null),
-      ..OptionalFilter::default()
-    },
-    OptionalFilter {
-      project: To::default()
-        .with_is(present(Presence::<ProjectFilter>::Null))
-        .into(),
-      ..OptionalFilter::default()
-    },
-    OptionalFilter {
-      parts: Each::default()
-        .with_any(present(Presence::<IssueFilter>::Null))
-        .into(),
-      ..OptionalFilter::default()
-    },
-    OptionalFilter {
-      parts: Each::default()
-        .with_all(present(Presence::<IssueFilter>::Null))
-        .into(),
-      ..OptionalFilter::default()
-    },
-    OptionalFilter {
-      parts: Each::default()
-        .with_none(present(Presence::<IssueFilter>::Null))
-        .into(),
-      ..OptionalFilter::default()
-    },
+  let issue_row = FieldPath::new(Meta::of::<Issue>(), Steps::NONE);
+  let project_row = FieldPath::new(Meta::of::<Project>(), Steps::NONE);
+  for (refused, want_field, want_ask) in [
+    (or_of(vec![Presence::Null]), issue_row, Ask::Or),
+    (and_of(vec![Presence::Null]), issue_row, Ask::And),
+    (
+      OptionalFilter {
+        not: Presence::Value(Presence::Null),
+        ..OptionalFilter::default()
+      },
+      issue_row,
+      Ask::Not,
+    ),
+    (
+      OptionalFilter {
+        project: To::default()
+          .with_is(present(Presence::<ProjectFilter>::Null))
+          .into(),
+        ..OptionalFilter::default()
+      },
+      project_row,
+      Ask::Is,
+    ),
+    (
+      OptionalFilter {
+        parts: Each::default()
+          .with_any(present(Presence::<IssueFilter>::Null))
+          .into(),
+        ..OptionalFilter::default()
+      },
+      issue_row,
+      Ask::Any,
+    ),
+    (
+      OptionalFilter {
+        parts: Each::default()
+          .with_all(present(Presence::<IssueFilter>::Null))
+          .into(),
+        ..OptionalFilter::default()
+      },
+      issue_row,
+      Ask::All,
+    ),
+    (
+      OptionalFilter {
+        parts: Each::default()
+          .with_none(present(Presence::<IssueFilter>::Null))
+          .into(),
+        ..OptionalFilter::default()
+      },
+      issue_row,
+      Ask::None,
+    ),
   ] {
-    let why = heard(gate.read(&refused), false).0;
-    assert!(matches!(why, Some(Rejection::Null(_))), "{why:?}")
+    let why = heard(gate.read(&refused), false).0.unwrap();
+    assert_eq!(why, null(want_field, want_ask));
+    let text = format!("{why}");
+    assert!(
+      text.contains(&format!("`{want_ask}`")) && !text.contains("isNull: true"),
+      "{text}"
+    );
   }
   let null_shift = Only(
     shifts,
@@ -2275,8 +2302,54 @@ fn absent_filters_are_skipped_and_still_counted() {
       .with_any(present(Presence::<ShiftFilter>::Null))
       .into(),
   );
-  let why = heard(gate.read(&null_shift), false).0;
-  assert!(matches!(why, Some(Rejection::Null(_))), "{why:?}");
+  let why = heard(gate.read(&null_shift), false).0.unwrap();
+  assert_eq!(why, null(at(shifts), Ask::Any));
+  let text = format!("{why}");
+  assert!(
+    text.contains("`any`") && !text.contains("isNull: true"),
+    "{text}"
+  );
+
+  // A member null inside a group still names the member and keeps the `isNull: true` guidance.
+  let member_null_in_and = and_of(vec![Presence::Value(IssueFilter {
+    no: Presence::Null,
+    ..IssueFilter::default()
+  })]);
+  let why = heard(gate.read(&member_null_in_and), false).0.unwrap();
+  assert_eq!(why, null(at(Issue::NO), None));
+  assert!(format!("{why}").contains("isNull: true"), "{why}");
+
+  // `open_count` names `count` on an unqualified null without `isNull: true`, and still asks the
+  // policy for `Use::Inside(Count)` before refusing the null.
+  let count_null = || {
+    gate
+      .read_with(Global, |r| {
+        r.at(Issue::PARTS, |r| {
+          r.open_count(|r| r.null(None));
+        });
+      })
+      .0
+  };
+  let (why, asked) = heard(count_null(), false);
+  let why = why.unwrap();
+  assert_eq!(why, null(at(Issue::PARTS), Ask::Count));
+  let text = format!("{why}");
+  assert!(
+    text.contains("`count`") && !text.contains("isNull: true"),
+    "{text}"
+  );
+  let want = question(
+    "Issue.parts",
+    Use::Inside(InsideUse::new(Quant::Count, false)),
+  );
+  assert_eq!(asked.len(), 1, "{asked:?}");
+  assert!(asked[0].starts_with(&want), "{asked:?}");
+  let (refused, asked_refused) = heard(count_null(), true);
+  assert_eq!(asked_refused, asked);
+  assert!(
+    matches!(refused, Some(Rejection::Refused(_))),
+    "{refused:?}"
+  );
 
   // Absent entries still count against `Limit::Nodes`.
   let one_node = Settings::new().with_limits(Limits::caps().with(Limit::Nodes, 1));

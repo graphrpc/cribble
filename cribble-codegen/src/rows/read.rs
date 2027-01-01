@@ -51,6 +51,7 @@ const ENTITY: Place = Place {
     "closed",
     "crate",
     "fields",
+    "filter",
     "guarded",
     "join",
     "key",
@@ -72,6 +73,7 @@ const COMPOSITE: Place = Place {
     "context",
     "crate",
     "fields",
+    "filter",
     "join",
     "name",
     "ops",
@@ -157,6 +159,7 @@ struct OnType {
   was: Vec<LitStr>,
   revision: u32,
   context: Option<Type>,
+  filter: Option<Type>,
   key: Option<Named>,
   unique: Vec<Named>,
   range: Option<Named>,
@@ -331,6 +334,7 @@ impl OnType {
       was: vec![],
       revision: 0,
       context: None,
+      filter: None,
       key: None,
       unique: vec![],
       range: None,
@@ -349,6 +353,7 @@ impl OnType {
           self.revision = number(&stated, told)?;
         }
         "context" => self.context = Some(value(meta, "context = Viewer")?),
+        "filter" => self.filter = Some(value(meta, "filter = IssueFilter")?),
         "key" => self.key = Some(named(meta, "key", "key(project_id, no)")?),
         "unique" => {
           let of = named(meta, "unique", "unique(project_id, title)")?;
@@ -787,6 +792,7 @@ impl Rows<'_> {
         .said
         .at("fields")
         .map(|_| format_ident!("{}Fields", self.input.ident)),
+      filter: self.on.filter.clone(),
       context: self.on.context.clone(),
       asked: asked.unwrap_or(ident),
       key: key.unwrap_or(ident),

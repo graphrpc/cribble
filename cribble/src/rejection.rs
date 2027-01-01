@@ -305,6 +305,28 @@ impl fmt::Display for Rejection {
         "{}: a range has both of its ends, and neither is null",
         Named(field, *ask)
       ),
+      Self::Null(NullRejection { field, ask })
+        if field.at().is_empty()
+          || matches!(
+            ask,
+            Some(
+              Ask::And
+                | Ask::Or
+                | Ask::Not
+                | Ask::Any
+                | Ask::All
+                | Ask::None
+                | Ask::Is
+                | Ask::Count
+            )
+          ) =>
+      {
+        write!(
+          f,
+          "{}: no null here. Leave it out for no condition",
+          Named(field, *ask)
+        )
+      }
       Self::Null(NullRejection { field, ask }) => write!(
         f,
         "{}: no null here. Leave it out for no condition; write `isNull: true` to ask for null",

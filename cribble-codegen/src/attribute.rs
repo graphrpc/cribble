@@ -16,6 +16,7 @@ const WORDS: &[(&str, &str)] = &[
   ("all_bits", "a member or a type over one other"),
   ("allocator", "a type"),
   ("as", "a field"),
+  ("at", "a field of a filter"),
   ("backref", "an entity"),
   ("borrows", "a type over one other"),
   ("bytes", "a field"),
@@ -24,7 +25,8 @@ const WORDS: &[(&str, &str)] = &[
   ("context", "a composite"),
   ("crate", "a type"),
   ("derived", "a member"),
-  ("fields", "an entity or a composite"),
+  ("fields", "an entity, a composite or a filter"),
+  ("filter", "an entity or a composite"),
   ("flags", "a type over an integer"),
   ("guarded", "an entity"),
   ("join", "an entity or a composite"),
@@ -38,6 +40,7 @@ const WORDS: &[(&str, &str)] = &[
   ("nullable", "a member"),
   ("nulls", "a member"),
   ("number", "a variant"),
+  ("of", "a filter"),
   ("open", "a member"),
   ("ops", "a scalar or a composite"),
   ("range", "a composite"),
@@ -54,6 +57,7 @@ const WORDS: &[(&str, &str)] = &[
     "was",
     "an entity, a composite, an enum, a member or a variant",
   ),
+  ("with", "a field of a filter"),
 ];
 
 /// Words that a message of cribble's names, and that nothing takes yet.

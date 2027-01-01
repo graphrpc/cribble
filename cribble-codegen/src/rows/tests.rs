@@ -47,9 +47,9 @@ fn an_entity_says_its_guard_and_its_key() {
 fn an_error_points_at_the_word_that_is_wrong() {
   points! {
     entity("#[cribble(ops = equal)]", "") => "ops",
-      "`ops` stands on a scalar or a composite; on an entity stand `allocator`, `backref`, `closed`, `crate`, `fields`, `guarded`, `join`, `key`, `name`, `ref`, `revision`, `unguarded`, `unique`, `was`";
+      "`ops` stands on a scalar or a composite; on an entity stand `allocator`, `backref`, `closed`, `crate`, `fields`, `filter`, `guarded`, `join`, `key`, `name`, `ref`, `revision`, `unguarded`, `unique`, `was`";
     composite("#[cribble(key(amount))]", "") => "key",
-      "`key` stands on an entity or its member; on a composite stand `allocator`, `closed`, `context`, `crate`, `fields`, `join`, `name`, `ops`, `range`, `ref`, `was`";
+      "`key` stands on an entity or its member; on a composite stand `allocator`, `closed`, `context`, `crate`, `fields`, `filter`, `join`, `name`, `ops`, `range`, `ref`, `was`";
     composite("", "#[cribble(unique)] code: i64") => "unique",
       "`unique` stands on an entity or its member; on a member of a composite stand `all_bits`, `as`, `bytes`, `client_nulls`, `derived`, `list`, `max`, `name`, `nullable`, `nulls`, `open`, `ref`, `restricted`, `set`, `skip`, `was`";
     entity("#[cribble(name = \"\")]", "") => "\"\"",
@@ -185,7 +185,7 @@ fn an_error_points_at_the_relation_that_is_wrong() {
     entity("#[cribble(join(one(beside = Comment), on(id = id)))]", "") => "one",
       "this is written `join(beside = Comment, on(project_id = project_id))`";
     composite("#[cribble(backref(comments = Comment::MONEY))]", "") => "backref",
-      "`backref` stands on an entity; on a composite stand `allocator`, `closed`, `context`, `crate`, `fields`, `join`, `name`, `ops`, `range`, `ref`, `was`";
+      "`backref` stands on an entity; on a composite stand `allocator`, `closed`, `context`, `crate`, `fields`, `filter`, `join`, `name`, `ops`, `range`, `ref`, `was`";
     entity("#[cribble(join(beside = Comment))]", "") => "join",
       "the members that are equal are named: `join(beside = Comment, on(project_id = project_id))`";
     entity("#[cribble(join(beside = Comment, on(id)))]", "") => "id",
@@ -590,5 +590,72 @@ fn const_self_fn_ptr_and_unsized_allocator_codegen() {
   assert!(
     generic.contains(":: core :: alloc :: Allocator + ? :: core :: marker :: Sized"),
     "{generic}"
+  );
+}
+
+#[test]
+fn filter_word_writes_filterable_for_every_memory() {
+  let plain = entity_of(
+    "#[cribble(unguarded, filter = IssueFilter)] struct Issue { #[cribble(key)] id: i64 }",
+  )
+  .to_string();
+  assert!(
+    plain.contains(
+      "impl < __M : :: core :: alloc :: Allocator > :: cribble :: Filterable < __M > for Issue { type Filter = IssueFilter ; }"
+    ),
+    "{plain}"
+  );
+
+  let alloc_composite = testing::items(
+    derive_composite,
+    "#[cribble(filter = PlaceFilter<_>)] struct Place { city: String }",
+  )
+  .unwrap()
+  .to_string();
+  assert!(
+    alloc_composite.contains(
+      "impl < __M : :: core :: alloc :: Allocator > :: cribble :: Filterable < __M > for Place { type Filter = PlaceFilter < __M > ; }"
+    ),
+    "{alloc_composite}"
+  );
+
+  let avoids = testing::items(
+    derive_composite,
+    "#[cribble(filter = __M<_>)] struct Place { city: String }",
+  )
+  .unwrap()
+  .to_string();
+  assert!(
+    avoids.contains(
+      "impl < __M0 : :: core :: alloc :: Allocator > :: cribble :: Filterable < __M0 > for Place { type Filter = __M < __M0 > ; }"
+    ),
+    "{avoids}"
+  );
+
+  // Raw identifier `r#__M` and crate path containing `__M`
+  let avoids_raw_and_crate = testing::items(
+    derive_composite,
+    "#[cribble(crate = __M::cribble, filter = PlaceFilter<r#__M, _>)] struct Place { city: String }",
+  )
+  .unwrap()
+  .to_string();
+  assert!(
+    avoids_raw_and_crate.contains(
+      "impl < __M0 : :: core :: alloc :: Allocator > __M :: cribble :: Filterable < __M0 > for Place { type Filter = PlaceFilter < r#__M , __M0 > ; }"
+    ),
+    "{avoids_raw_and_crate}"
+  );
+
+  let scalar_err = testing::told(
+    crate::derive_scalar,
+    "#[cribble(filter = StateFilter)] enum State { Todo }",
+  );
+  assert_eq!(scalar_err.len(), 1);
+  assert_eq!(scalar_err[0].0, "filter");
+  assert!(
+    scalar_err[0]
+      .1
+      .contains("`filter` stands on an entity or a composite"),
+    "{scalar_err:?}"
   );
 }

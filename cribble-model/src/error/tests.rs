@@ -16,4 +16,18 @@ fn a_model_error_says_its_variant() {
     std::format!("{dup}"),
     "`Issue`: `unique(a, b)` is there twice"
   );
+
+  let clash = ModelError::SameField(SameFieldError::new(
+    String::from("Issue"),
+    String::from("IssueFilter"),
+    String::from("not"),
+    String::from("group `not`"),
+    String::from("member `not`"),
+    "write `name = \"..\"` on the member",
+  ));
+  assert!(clash.is_same_field());
+  assert_eq!(
+    std::format!("{clash}"),
+    "`Issue` (`IssueFilter`): group `not` and member `not` both have the name `not`: write `name = \"..\"` on the member"
+  );
 }

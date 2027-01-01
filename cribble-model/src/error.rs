@@ -1,7 +1,7 @@
 //! What a model or an option got wrong.
 use crate::{MAX_KEY_PARTS, MAX_STEPS, Ops};
 use core::fmt;
-use std::{string::String, vec::Vec};
+use std::{boxed::Box, string::String, vec::Vec};
 use vitrina::View;
 
 #[cfg(test)]
@@ -68,6 +68,27 @@ pub enum ModelError {
     definition: String,
     /// The constant.
     constant: String,
+  },
+  /// Two fields of a derived input, or two variants of an order, would have one name, in Rust or on
+  /// the wire.
+  SameField {
+    /// The definition.
+    #[view(new(into))]
+    definition: Box<str>,
+    /// The input that has the clash: `IssueFilter`, `MoneyFilter`, `IssueOrderField`.
+    #[view(new(into))]
+    input: Box<str>,
+    /// The name that stands twice.
+    #[view(new(into))]
+    name: Box<str>,
+    /// What came first.
+    #[view(new(into))]
+    first: Box<str>,
+    /// What met it.
+    #[view(new(into))]
+    second: Box<str>,
+    /// How to mend it.
+    mend: &'static str,
   },
   /// A field is skipped, and is a member too.
   Skipped {
@@ -228,6 +249,11 @@ pub enum ModelError {
   },
 }
 
+const _: () = assert!(
+  size_of::<ModelError>() <= 128,
+  "every result of cribble-model carries one"
+);
+
 impl fmt::Display for ModelError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
@@ -290,6 +316,17 @@ impl fmt::Display for ModelError {
       }) => write!(
         f,
         "`{d}`: two of its members and relations would have the constant `{constant}`"
+      ),
+      Self::SameField(SameFieldError {
+        definition: d,
+        input,
+        name,
+        first,
+        second,
+        mend,
+      }) => write!(
+        f,
+        "`{d}` (`{input}`): {first} and {second} both have the name `{name}`: {mend}"
       ),
       Self::Skipped(SkippedError {
         definition: d,

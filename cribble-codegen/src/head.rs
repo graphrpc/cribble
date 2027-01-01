@@ -3,11 +3,13 @@ use crate::{CodegenError, NotRust};
 use cribble_model::{AllocatorParam, Options};
 use proc_macro2::{Group, Spacing, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
+use std::collections::BTreeSet;
 use syn::{
   AngleBracketedGenericArguments, Expr, GenericArgument, GenericParam, Generics, Ident, Path,
   PathArguments, QSelf, ReturnType, Type, TypeParamBound, TypePath, WherePredicate,
+  ext::IdentExt,
   parse::{Parse, Parser},
-  parse_quote, parse2,
+  parse_quote, parse_quote_spanned, parse2,
 };
 
 /// Reads one text of a model as Rust.
@@ -310,6 +312,164 @@ pub(crate) fn replace_self(generics: &mut Generics, ty: &Type) {
       replace_in_predicate(pred, "Self", ty);
     }
   }
+}
+
+/// An identifier beginning with `base` that appears nowhere in `avoid`.
+pub(crate) fn fresh_ident(base: &str, avoid: &TokenStream) -> Ident {
+  fn collect(tokens: TokenStream, seen: &mut BTreeSet<String>) {
+    for tree in tokens {
+      match tree {
+        TokenTree::Ident(id) => {
+          seen.insert(id.unraw().to_string());
+        }
+        TokenTree::Group(group) => collect(group.stream(), seen),
+        _ => {}
+      }
+    }
+  }
+  let mut seen = BTreeSet::new();
+  collect(avoid.clone(), &mut seen);
+  if !seen.contains(base) {
+    return Ident::new(base, Span::call_site());
+  }
+  for n in 0usize.. {
+    let candidate = format!("{base}{n}");
+    if !seen.contains(&candidate) {
+      return Ident::new(&candidate, Span::call_site());
+    }
+  }
+  unreachable!()
+}
+
+/// Parses an exact identifier from `text`, writing a raw identifier (`r#..`) for keywords that
+/// allow one (including `gen`), and refusing blanks, `_`, and unrawable keywords.
+pub(crate) fn raw_ident(
+  definition: &str,
+  place: &'static str,
+  text: &str,
+) -> Result<Ident, CodegenError> {
+  if !text.is_empty() && text != "_" && text.trim() == text {
+    if text != "gen"
+      && let Ok(ident) = syn::parse_str::<Ident>(text)
+      && ident == text
+    {
+      return Ok(ident);
+    }
+    if let Ok(ident) = Ident::parse_any.parse_str(text)
+      && ident == text
+      && !matches!(text, "self" | "super" | "crate" | "Self")
+    {
+      return Ok(Ident::new_raw(text, Span::call_site()));
+    }
+  }
+  Err(CodegenError::Rust(NotRust::new(
+    definition.to_owned(),
+    place,
+    text.to_owned(),
+  )))
+}
+
+/// Replaces every `_` type argument inside `ty` with `with`.
+pub(crate) fn replace_infer(ty: &mut Type, with: &Ident) -> bool {
+  match ty {
+    Type::Infer(infer) => {
+      let span = infer.underscore_token.span;
+      let mut name = with.clone();
+      name.set_span(name.span().located_at(span));
+      *ty = parse_quote_spanned!(span=> #name);
+      true
+    }
+    Type::Path(tp) => {
+      let mut hit = false;
+      if let Some(qself) = &mut tp.qself {
+        hit |= replace_infer(&mut qself.ty, with);
+      }
+      for seg in &mut tp.path.segments {
+        hit |= replace_infer_in_path_args(&mut seg.arguments, with);
+      }
+      hit
+    }
+    Type::Reference(of) => replace_infer(&mut of.elem, with),
+    Type::Ptr(of) => replace_infer(&mut of.elem, with),
+    Type::Slice(of) => replace_infer(&mut of.elem, with),
+    Type::Array(of) => replace_infer(&mut of.elem, with),
+    Type::FnPtr(of) => {
+      let mut hit = of
+        .inputs
+        .iter_mut()
+        .fold(false, |hit, arg| replace_infer(&mut arg.ty, with) | hit);
+      if let ReturnType::Type(_, out) = &mut of.output {
+        hit |= replace_infer(out, with);
+      }
+      hit
+    }
+    Type::Paren(of) => replace_infer(&mut of.elem, with),
+    Type::Group(of) => replace_infer(&mut of.elem, with),
+    Type::Tuple(of) => of
+      .elems
+      .iter_mut()
+      .fold(false, |hit, elem| replace_infer(elem, with) | hit),
+    Type::TraitObject(of) => of
+      .bounds
+      .iter_mut()
+      .fold(false, |hit, b| replace_infer_in_bound(b, with) | hit),
+    Type::ImplTrait(of) => of
+      .bounds
+      .iter_mut()
+      .fold(false, |hit, b| replace_infer_in_bound(b, with) | hit),
+    _ => false,
+  }
+}
+
+fn replace_infer_in_angle_args(args: &mut AngleBracketedGenericArguments, with: &Ident) -> bool {
+  args.args.iter_mut().fold(false, |hit, arg| match arg {
+    GenericArgument::Type(t) => replace_infer(t, with) | hit,
+    GenericArgument::AssocType(assoc) => {
+      let a = assoc
+        .generics
+        .as_mut()
+        .is_some_and(|g| replace_infer_in_angle_args(g, with));
+      let b = replace_infer(&mut assoc.ty, with);
+      hit | a | b
+    }
+    GenericArgument::Constraint(constraint) => {
+      let a = constraint
+        .generics
+        .as_mut()
+        .is_some_and(|g| replace_infer_in_angle_args(g, with));
+      let b = constraint.bounds.iter_mut().fold(false, |acc, bound| {
+        replace_infer_in_bound(bound, with) | acc
+      });
+      hit | a | b
+    }
+    _ => hit,
+  })
+}
+
+fn replace_infer_in_path_args(args: &mut PathArguments, with: &Ident) -> bool {
+  match args {
+    PathArguments::None => false,
+    PathArguments::AngleBracketed(ab) => replace_infer_in_angle_args(ab, with),
+    PathArguments::Parenthesized(p) => {
+      let mut hit = p
+        .inputs
+        .iter_mut()
+        .fold(false, |hit, arg| replace_infer(&mut arg.ty, with) | hit);
+      if let ReturnType::Type(_, out) = &mut p.output {
+        hit |= replace_infer(out, with);
+      }
+      hit
+    }
+  }
+}
+
+fn replace_infer_in_bound(bound: &mut TypeParamBound, with: &Ident) -> bool {
+  let TypeParamBound::Trait(of) = bound else {
+    return false;
+  };
+  of.path.segments.iter_mut().fold(false, |hit, seg| {
+    replace_infer_in_path_args(&mut seg.arguments, with) | hit
+  })
 }
 
 /// The path that cribble's items are written with.
