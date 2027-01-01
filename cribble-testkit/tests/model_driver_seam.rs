@@ -993,6 +993,7 @@ fn laws() {
     "NONE" => vec![],
     "COUNT" => vec![vec![Integer(7)]],
     "BAD" => vec![vec![Null, Null, Integer(1)]],
+    "NULL_TAG" => vec![vec![Integer(0), Null]],
     "LOST" => vec![tag(5, "x")],
     _ => unreachable!("{text}"),
   };
@@ -1153,6 +1154,13 @@ fn laws() {
   assert_eq!(
     err(over_blocking::read(&conn, page("BAD", PLAN, false, &[]))),
     SourceError::Kind { column: "id" }
+  );
+  assert_eq!(
+    err(over_blocking::read(
+      &conn,
+      page("PAGE", PLAN, false, &[(2, "tags", "NULL_TAG")])
+    )),
+    SourceError::Null { column: "value" }
   );
   assert_eq!(
     err(over_blocking::read(

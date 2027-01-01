@@ -345,3 +345,5 @@ fn a_test_on_a_key_of_an_order_is_refused() {
     assert_eq!(why, Err(Rejection::NotYet(not_yet)))
   }
 }
+
+mod laws;

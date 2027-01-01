@@ -770,9 +770,14 @@ fn rc_and_arc_bytes_work_in_filter_inputs_and_borrows_inner_uses_inner_input() {
     tag: Presence::Value(Ordered::default().with_eq(7)),
   };
   let checked = gate.check(gate.read(&tag_filter)).unwrap();
-  assert!(checked.matcher().unwrap().matches(&RowWithTag {
+  let tag_matcher = checked.matcher().unwrap();
+  assert!(tag_matcher.matches(&RowWithTag {
     id: 1,
     tag: Tagged(7),
+  }));
+  assert!(!tag_matcher.matches(&RowWithTag {
+    id: 2,
+    tag: Tagged(8),
   }));
 
   #[derive(cribble::Entity)]
@@ -806,9 +811,20 @@ fn rc_and_arc_bytes_work_in_filter_inputs_and_borrows_inner_uses_inner_input() {
     arc_raw: Presence::Value(Ordered::default().with_eq(Arc::from(&b"yo"[..]))),
   };
   let checked = gate.check(gate.read(&blob_filter)).unwrap();
-  assert!(checked.matcher().unwrap().matches(&BlobRow {
+  let blob_matcher = checked.matcher().unwrap();
+  assert!(blob_matcher.matches(&BlobRow {
     id: 1,
     rc_raw: Rc::from(&b"hi"[..]),
     arc_raw: Arc::from(&b"yo"[..]),
+  }));
+  assert!(!blob_matcher.matches(&BlobRow {
+    id: 2,
+    rc_raw: Rc::from(&b"no"[..]),
+    arc_raw: Arc::from(&b"yo"[..]),
+  }));
+  assert!(!blob_matcher.matches(&BlobRow {
+    id: 3,
+    rc_raw: Rc::from(&b"hi"[..]),
+    arc_raw: Arc::from(&b"no"[..]),
   }));
 }

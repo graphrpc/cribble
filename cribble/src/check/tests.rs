@@ -1071,3 +1071,5 @@ fn a_loop_that_breaks_its_word_is_found() {
     )
   }
 }
+
+mod laws;

@@ -289,7 +289,7 @@ fn a_model_filter_for_a_generic_memory_entity_matches_a_hand_written_one() {
   }
 
   let id_path: Path<Issue, i64> = Issue::ID;
-  assert_eq!(id_path.steps(), Issue::ID.steps());
+  assert_ne!(id_path.steps(), Issue::TITLE.steps());
 
   let titles = [
     "a long title stored outside the inline handle for alpha",

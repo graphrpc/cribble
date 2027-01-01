@@ -1281,24 +1281,35 @@ struct AtWinsFilter {
 
 #[test]
 fn at_wins_over_the_fields_name() {
-  let rows = [
-    NamedEntity {
-      id: 1,
-      and: 10,
-      eq: 20,
-      is_null: 30,
-      alpha: 1,
-      beta: 2,
-    },
-    NamedEntity {
-      id: 2,
-      and: 11,
-      eq: 21,
-      is_null: 31,
-      alpha: 2,
-      beta: 1,
-    },
-  ];
+  let matching = NamedEntity {
+    id: 1,
+    and: 10,
+    eq: 20,
+    is_null: 30,
+    alpha: 1,
+    beta: 2,
+  };
+  let wrong_and = NamedEntity {
+    id: 2,
+    and: 11,
+    ..matching
+  };
+  let wrong_eq = NamedEntity {
+    id: 3,
+    eq: 21,
+    ..matching
+  };
+  let wrong_is_null = NamedEntity {
+    id: 4,
+    is_null: 31,
+    ..matching
+  };
+  let wrong_beta = NamedEntity {
+    id: 5,
+    alpha: 2,
+    beta: 1,
+    ..matching
+  };
   let settings = Settings::new();
   let gate = Gate::trusted(&settings);
   let filter = AtWinsFilter {
@@ -1309,7 +1320,11 @@ fn at_wins_over_the_fields_name() {
   };
   let checked = gate.check(gate.read(&filter)).unwrap();
   let matcher = checked.matcher().unwrap();
-  assert!(matcher.matches(&rows[0]) && !matcher.matches(&rows[1]));
+  assert!(matcher.matches(&matching));
+  assert!(!matcher.matches(&wrong_and));
+  assert!(!matcher.matches(&wrong_eq));
+  assert!(!matcher.matches(&wrong_is_null));
+  assert!(!matcher.matches(&wrong_beta));
 
   // Null refusal confirms `alpha` went to `BETA`, and `and`/`eq`/`is_null` went to members
   assert_eq!(
@@ -1332,6 +1347,13 @@ fn at_wins_over_the_fields_name() {
       ..AtWinsFilter::default()
     }),
     ("NamedEntity.eq".into(), None)
+  );
+  assert_eq!(
+    refused_null(&AtWinsFilter {
+      is_null: Presence::Null,
+      ..AtWinsFilter::default()
+    }),
+    ("NamedEntity.is_null".into(), None)
   );
 }
 
@@ -1534,21 +1556,28 @@ fn filterable_and_input_for_and_own_allocator_param_work_across_memories() {
       floor: None,
     },
   };
-  let no = AllocItem {
+  let no_id = AllocItem {
     id: 3,
     place: AllocPlace {
       city: "Oslo".into(),
       floor: None,
     },
   };
-  assert!(matcher.matches(&yes) && !matcher.matches(&no));
+  let no_city = AllocItem {
+    id: 2,
+    place: AllocPlace {
+      city: "Bergen".into(),
+      floor: None,
+    },
+  };
+  assert!(matcher.matches(&yes) && !matcher.matches(&no_id) && !matcher.matches(&no_city));
 
   // Filter with own parameter `A = &Metered` (m1) is read into another memory (`&m2`)
   let req_m2 = gate.read_in(&filter, &m2);
   assert!(m2.held() > 0);
   let checked_m2 = gate.check(req_m2).unwrap();
   let matcher_m2 = checked_m2.matcher().unwrap();
-  assert!(matcher_m2.matches(&yes) && !matcher_m2.matches(&no));
+  assert!(matcher_m2.matches(&yes) && !matcher_m2.matches(&no_id) && !matcher_m2.matches(&no_city));
 }
 
 // ---- empty filter is every row in `or` and none in `not` (`is_absent` NOT written)
@@ -1739,11 +1768,11 @@ struct NoBounds;
 
 #[test]
 fn custom_crate_and_unbounded_generic_parameter_compile_and_filter() {
-  let row = Ticket {
-    id: 1,
+  let ticket = |id, first_text: Option<&str>| Ticket {
+    id,
     a: 0,
     b: 0,
-    first_text: Some("hello".into()),
+    first_text: first_text.map(String::from),
     second_text: None,
     home: None,
     work: None,
@@ -1755,11 +1784,14 @@ fn custom_crate_and_unbounded_generic_parameter_compile_and_filter() {
     reviewer_ids: vec![],
     shift: None,
   };
+  let row = ticket(1, Some("hello"));
+  let other = ticket(2, Some("world"));
+  let none = ticket(3, None);
   let filter: BorrowedFilter<'_, NoBounds> = BorrowedFilter {
     first_text: Presence::Value(TextualOrNull::default().with_eq("hello")),
     extra: PhantomData,
   };
-  assert_eq!(matched_ids(&[row], &filter), vec![1]);
+  assert_eq!(matched_ids(&[row, other, none], &filter), vec![1]);
 }
 
 // ---- an entity generic over its memory, filtered with `of = Issue`
@@ -1848,7 +1880,8 @@ mod generic_memory_entity {
 fn entity_generic_over_its_memory_is_filtered_by_derive_like_by_hand() {
   use generic_memory_entity::{Issue, IssueFilter, hand_issue, id_constant, match_ids, row_in};
 
-  assert_eq!(id_constant().steps(), Issue::ID.steps());
+  let id_path = id_constant();
+  assert_ne!(id_path.steps(), Issue::TITLE.steps());
 
   let titles = [
     "a long title stored outside the inline handle for alpha",

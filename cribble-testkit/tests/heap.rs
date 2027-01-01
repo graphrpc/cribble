@@ -1307,6 +1307,69 @@ fn a_page_beside_the_heap_asks_it_for_nothing() {
   assert!(whole(|| page(&rows, Global)) > 20)
 }
 
+/// Paging many rows allocates one candidate buffer beside its tokens, regardless of how many rows
+/// match.
+#[test]
+fn a_page_of_many_rows_allocates_one_candidate_buffer() {
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let rows: Vec<Project> = (0..100).rev().map(|id| Project { id }).collect();
+  let memory = Metered::granting_all();
+  let none = Metered::granting(0);
+  let query = gate
+    .check(Request::<Project, _>::list_in(&memory).take(Take::first(20)))
+    .unwrap();
+  let of = query.matcher().unwrap();
+
+  let before_token = memory.asked();
+  let token = Heap::metered(&none, || of.token(&gate, &rows[0]).unwrap());
+  let token_asks = memory.asked() - before_token;
+  Heap::metered(&none, || drop(token));
+
+  let before_page = memory.asked();
+  let page = Heap::metered(&none, || of.page(&gate, &rows).unwrap());
+  let page_asks = memory.asked() - before_page;
+  let ids: Vec<i64> = page.items().iter().map(|r| r.id).collect();
+  Heap::metered(&none, || drop(page));
+  assert_eq!(none.asked(), 0);
+  assert_eq!(ids, (0..20).collect::<Vec<_>>());
+  assert_eq!(page_asks, 1 + 2 * token_asks);
+}
+
+/// Multi-row paging surfaces every allocation refusal as `OutOfMemory` without aborting.
+#[test]
+fn a_multi_row_page_is_whole_or_out_of_memory() {
+  let rows: Vec<Project> = (0..16).rev().map(|id| Project { id }).collect();
+  fn page<A: Allocator + Clone + Debug>(rows: &[Project], a: A) -> Result<impl Debug, Rejection> {
+    let settings = Settings::new();
+    let gate = Gate::trusted(&settings);
+    let query = gate.check(Request::<Project, A>::list_in(a).take(Take::first(10)))?;
+    let of = query.matcher()?;
+    let page = of.page(&gate, rows)?;
+    let ids: [i64; 10] = core::array::from_fn(|i| page.items()[i].id);
+    Ok((
+      page.items().len(),
+      page.before(),
+      page.after(),
+      page.start().is_some(),
+      page.end().is_some(),
+      ids,
+    ))
+  }
+  let said = format!("{:?}", page(&rows, Global));
+  assert!(
+    said.starts_with("Ok((10, ") && said.contains("[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]"),
+    "{said}"
+  );
+  let asked = whole_or_out_of_memory(|memory| {
+    let there = beside(|| page(&rows, memory));
+    assert!(memory.refused() > 0 || there == said, "{there}, and {said}");
+    there
+  });
+  assert!(asked > 5, "{asked}");
+  assert!(whole(|| page(&rows, Global)) > 5);
+}
+
 /// Its note is longer than its type says.
 struct Memo;
 

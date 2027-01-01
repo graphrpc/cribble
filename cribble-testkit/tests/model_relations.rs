@@ -4505,96 +4505,110 @@ fn roads(me: &Viewer) {
     .unwrap()
     .guard(me)
     .unwrap();
-  println!("guards of a query on issues alone: {:?}", entries(&own));
-  println!(
-    "  narrowed by a relation:   {:?}",
+  assert_eq!(entries(&own), [("Issue", true)]);
+  assert_eq!(
     entries(
       &own
         .clone()
         .narrow(Issue::COMMENTS.any(Filter::always()))
         .unwrap()
-    )
+    ),
+    [("Issue", true), ("Comment", true)]
   );
-  println!(
-    "  ordered by a project:     {:?}",
+  assert_eq!(
     entries(
       &gate
         .check(list().order([Issue::PROJECT.then(Project::NAME).asc()]))
         .unwrap()
         .guard(me)
         .unwrap()
-    )
+    ),
+    [("Issue", true), ("Project", true)]
   );
-  println!(
-    "  a user's name wanted:     {:?}",
+  assert_eq!(
     entries(
       &gate
         .check(list().with(Issue::ASSIGNEE.then(User::NAME)))
         .unwrap()
         .guard(me)
         .unwrap()
-    )
+    ),
+    [("Issue", true), ("User", true)]
   );
   let q = gate
     .check(Issue::COMMENTS.any(Filter::always()))
     .unwrap()
     .guard(me)
     .unwrap();
-  println!(
-    "  a test replaced:          {:?}",
+  assert_eq!(
     entries(
       &q.replace(
         &q.relations()[0],
         Issue::ASSIGNEE.is(User::NAME.eq("a".into()))
       )
       .unwrap()
-    )
+    ),
+    [("Issue", true), ("User", true)]
   );
-  let odd = |f: &dyn Fn() -> Option<Rejection>| {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-      .map_or("A PANIC".into(), |r| format!("{r:?}"))
-  };
-  if cfg!(fault_guards_of_the_filter_alone) {
-    std::panic::set_hook(Box::new(|_| {}))
-  }
-  println!(
-    "  another query's test:     {}, {}",
-    odd(&|| own.nested::<Comment>(&q.relations()[0]).err()),
-    odd(&|| own.replace(&q.relations()[0], Filter::always()).err())
+  assert_eq!(
+    own.nested::<Comment>(&q.relations()[0]).err(),
+    Some(Rejection::OtherQuery)
   );
-  println!(
-    "  another query of one text: {:?}",
-    q.clone().nested::<Comment>(&q.relations()[0]).err()
+  assert_eq!(
+    own.replace(&q.relations()[0], Filter::always()).err(),
+    Some(Rejection::OtherQuery)
+  );
+  assert_eq!(
+    q.clone().nested::<Comment>(&q.relations()[0]).err(),
+    Some(Rejection::OtherQuery)
   );
   let open = gate
     .check(Issue::COMMENTS.any(Filter::always()))
     .unwrap()
     .without_guard("a nightly count over all tenants");
-  println!(
-    "  without_guard:            {:?}; narrowed after: {:?}",
-    entries(&open),
-    entries(&open.clone().narrow(Issue::ASSIGNEE.is_found()).unwrap())
+  assert_eq!(entries(&open), [("Issue", false), ("Comment", false)]);
+  assert_eq!(
+    entries(&open.clone().narrow(Issue::ASSIGNEE.is_found()).unwrap()),
+    [("Issue", false), ("Comment", false), ("User", false)]
   );
   let mut bare = q.clone();
   bare.plan.guards.remove(1);
-  println!(
-    "  an entry taken away:      {:?}",
-    bare.matcher_with(&Loaded::default()).err()
+  assert_eq!(
+    bare.matcher_with(&Loaded::default()).err(),
+    Some(Rejection::NoGuard { entity: "Comment" })
   );
-  println!(
-    "a restricted owner, asked for:     {:?}\n  through the relation:            {:?}\n  from the other side:             {:?}\n  as an order:                     {:?}",
+  assert_eq!(
     gate.check(Desk::OWNER_ID.eq(UserId(3))).err(),
+    Some(Rejection::Refused {
+      entity: "Desk",
+      member: "owner_id"
+    })
+  );
+  assert_eq!(
     gate
       .check(Desk::OWNER.is(User::ID.is_in(vec![UserId(3)])))
       .err(),
+    Some(Rejection::Refused {
+      entity: "Desk",
+      member: "owner"
+    })
+  );
+  assert_eq!(
     gate.check(User::DESK.is(Desk::ID.is_in(vec![13]))).err(),
+    Some(Rejection::Refused {
+      entity: "User",
+      member: "desk"
+    })
+  );
+  assert_eq!(
     gate
       .check(Request::<Desk>::list().order([Desk::OWNER.then(User::NAME).asc()]))
-      .err()
+      .err(),
+    Some(Rejection::Refused {
+      entity: "Desk",
+      member: "owner"
+    })
   );
-  if cfg!(fault_guards_of_the_filter_alone) {
-    return;
-  }
   let of = |l: RawLink| l.restricted();
   let deny = Link::<Issue, Label, Many>::references(
     9,
