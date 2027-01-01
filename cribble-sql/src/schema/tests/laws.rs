@@ -986,19 +986,24 @@ fn alike(some: &[&str], others: &[&str]) -> bool {
 #[test]
 fn what_one_table_is_asked() {
   let (hosts, mut dice, mut found) = (hosts(), Dice(17), [0; 4]);
+  let orders = [
+    NullOrder::Smallest,
+    NullOrder::Largest,
+    NullOrder::First,
+    NullOrder::Last,
+  ];
   for _ in 0..if cfg!(miri) { 5 } else { 12_000 } {
     let (add_host, uniques) = &hosts[dice.roll(hosts.len())];
-    let mut turned = Dice(dice.0);
+    let nulls = orders[dice.roll(orders.len())];
+    let host_seed = dice.0;
     let mut relations = Vec::new();
     let (set, key) = add_host(empty(), &mut dice, &mut relations);
+    let guest_seed = dice.0;
     let (set, lodged) = guest(set, &mut dice, &mut relations);
-    let other = add_host(empty(), &mut turned, &mut Vec::new()).0;
-    let other = text(
-      guest(other, &mut turned, &mut Vec::new()).0,
-      NullOrder::Smallest,
-    );
-    let text = text(set, NullOrder::Smallest);
-    assert_eq!(text, other);
+    let other = guest(empty(), &mut Dice(guest_seed), &mut Vec::new()).0;
+    let other = add_host(other, &mut Dice(host_seed), &mut Vec::new()).0;
+    let other = text(other, nulls);
+    let text = text(set, nulls);
 
     let key = once(&key);
     let mut asks = Vec::<(&str, Columns, Columns)>::new();
@@ -1038,9 +1043,11 @@ fn what_one_table_is_asked() {
       "{text}"
     );
     if !is_built {
+      assert!(!other.starts_with(line::VERSION), "{text}\n---\n{other}");
       found[0] += 1;
       continue;
     }
+    assert_eq!(text, other);
     stands(&text);
     let section = section(&text, "host");
     let lines = |word: &str| -> BTreeSet<&str> {
@@ -1067,8 +1074,12 @@ fn what_one_table_is_asked() {
       let column = section.lines().find(|line| line.starts_with(&column));
       !column.is_some_and(|line| line.ends_with(" not-null"))
     };
+    let asc_nulls = match nulls {
+      NullOrder::Smallest | NullOrder::First => " nulls first",
+      _ => " nulls last",
+    };
     let by = |pins: &[&str], keys: &[&str]| {
-      let nulls = |key: &&str| if is_nullable(key) { " nulls first" } else { "" };
+      let nulls = |key: &&str| if is_nullable(key) { asc_nulls } else { "" };
       let keys: Vec<_> = keys
         .iter()
         .map(|key| format!("{key}{}", nulls(key)))

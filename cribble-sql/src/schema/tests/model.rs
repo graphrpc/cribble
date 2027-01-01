@@ -452,6 +452,28 @@ fn is_said_twice<'t>(form: &str, values: impl Iterator<Item = &'t str>) -> bool 
   null != "open" && lens.all(|len| len == most || (len < most && word == "max"))
 }
 
+/// Skips a `way` (dotted names with optional ` was (...)` clauses) and returns the rest.
+fn skip_way(mut rest: &str) -> Result<&str, String> {
+  rest = name(rest)?.1;
+  while let Some(more) = rest.strip_prefix('.') {
+    rest = name(more)?.1;
+  }
+  if let Some(mut more) = rest.strip_prefix(" was ") {
+    loop {
+      more = if let Some(after) = more.strip_prefix("()") {
+        after
+      } else {
+        in_brackets(more)?.1
+      };
+      match more.strip_prefix('.') {
+        Some(next) => more = next,
+        None => return Ok(more),
+      }
+    }
+  }
+  Ok(rest)
+}
+
 /// Whether it is spelled as cribble would spell it, as far as names, order, repetition, the nulls of a
 /// key, what a reference leads to, and lengths go.
 pub(super) fn is_right(text: &str) -> Result<(), String> {
@@ -476,12 +498,16 @@ pub(super) fn is_right(text: &str) -> Result<(), String> {
         None => ((None, first), rest),
       })
     };
-    let (table, _) = whole(place)?;
+    let (table, rest) = whole(place)?;
+    if !rest.is_empty() {
+      return Err(format!("{line}: trailing text behind table name"));
+    }
     let last = tables.last_key_value();
     if last.is_some_and(|(before, _)| *before >= table) {
       return Err(format!("{line}: this table comes before the last"));
     }
     let (mut columns, mut kind) = (Vec::<String>::new(), 0);
+    let (mut has_rows, mut has_list) = (false, None::<bool>);
     let mut nullable = BTreeSet::new();
     let (mut value, mut last) = (None::<(u64, String)>, None::<String>);
     while let Some(line) = lines.next_if(|line| line.starts_with(' ')) {
@@ -500,9 +526,9 @@ pub(super) fn is_right(text: &str) -> Result<(), String> {
         .position(|word| line.starts_with(word))
         .ok_or(line)?;
       let rest = &line[words[which].len()..];
-      let at = if which == 3 { 2 } else { which };
-      let may_stay = at == 2 || at > 4;
-      if at < kind || (at == kind && !may_stay && kind > 0) || (is_view && at > 3) {
+      let at = if which == 3 { 3 } else { which + 1 };
+      let may_stay = at == 3 || at > 5;
+      if at < kind || (at == kind && !may_stay) || (is_view && at > 4) {
         return Err(format!("{line}: it does not belong here"));
       }
       if at > kind {
@@ -510,14 +536,55 @@ pub(super) fn is_right(text: &str) -> Result<(), String> {
       }
       kind = at;
       match which {
-        0 | 1 => _ = name(rest)?,
+        0 => {
+          _ = name(rest)?;
+          has_rows = true
+        }
+        1 => {
+          _ = name(rest)?;
+          has_list = Some(rest.ends_with(" list"))
+        }
         2 => {
           let (one, rest) = name(rest)?;
           if columns.last().is_some_and(|last| *last >= one) {
             return Err(format!("{line}: this column comes before the last"));
           }
           // no name stands behind the form
-          let (_, form) = rest.rsplit_once(" storage ").ok_or("no form")?;
+          let (role, form) = rest.rsplit_once(" storage ").ok_or("no form")?;
+          let (has_row_role, after_row) = if let Some(more) = role
+            .strip_prefix(" member ")
+            .or_else(|| role.strip_prefix(" present "))
+          {
+            (true, skip_way(more)?)
+          } else {
+            (false, role)
+          };
+          let (has_elem_role, is_position, tail) = if after_row.is_empty() {
+            (false, false, after_row)
+          } else if let Some(more) = after_row
+            .strip_prefix(" element ")
+            .or_else(|| after_row.strip_prefix(" element-present "))
+            .or_else(|| after_row.strip_prefix(" parent "))
+          {
+            (true, false, skip_way(more)?)
+          } else if let Some(more) = after_row.strip_prefix(" position") {
+            (true, true, more)
+          } else if let Some(more) = after_row
+            .strip_prefix(" value-present")
+            .or_else(|| after_row.strip_prefix(" value"))
+          {
+            (true, false, more)
+          } else {
+            return Err(format!("{line}: unknown column role"));
+          };
+          if !tail.is_empty()
+            || (has_row_role && !has_rows)
+            || (has_elem_role && has_list.is_none())
+            || (!has_row_role && !has_elem_role)
+            || (is_position && has_list != Some(true))
+          {
+            return Err(format!("{line}: column role does not match section"));
+          }
           if form.split(' ').any(|word| word == "null") {
             nullable.insert(one.clone());
           }
@@ -594,7 +661,7 @@ pub(super) fn is_right(text: &str) -> Result<(), String> {
         }
       }
     }
-    if columns.is_empty() || (kind < 4 && !is_view) {
+    if columns.is_empty() || (kind < 5 && !is_view) {
       return Err(format!("{line}: it has no column, or no key"));
     }
     tables.insert(table, columns);

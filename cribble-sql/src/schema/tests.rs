@@ -1665,6 +1665,16 @@ view b
       "  column s member s storage blob length 9 null",
       BadLine::Storage,
     ),
+    (
+      5,
+      "  column i member i parent k storage i64 holds flags(9223372036854775808) not-null",
+      BadLine::Storage,
+    ),
+    (
+      10,
+      "  column s member s storage blob(16) max 4 null",
+      BadLine::Storage,
+    ),
     (12, "  key (i, i)", BadLine::Order),
     (12, "  key (x)", BadLine::Unlisted),
     (12, "  key ()", BadLine::Name),
@@ -1724,11 +1734,63 @@ view b
     assert_eq!(read, expected, "{form}")
   }
   for (number, line) in [
+    (
+      5,
+      "  column i member i parent k storage i64 holds flags(9223372036854775807) not-null",
+    ),
     (10, "  column s member s storage blob max 9 null"),
     (13, "  unique (s) by (t desc nulls first)"),
     (15, "  reference (s, t) to a (i, n)"),
   ] {
     assert!(with(number, line).parse::<Schema>().is_ok(), "{line}")
+  }
+  // distinct second entity, elements, or key lines are refused even when lexicographically greater
+  let single_only = [
+    (
+      "cribble-schema 1\ntable a\n  entity A\n  entity B\n  column a member a storage i64 not-null\n  key (a)\n",
+      4,
+      BadLine::Order,
+    ),
+    (
+      "cribble-schema 1\ntable a\n  elements of B member c list\n  elements of C member d set\n  column a element a storage i64 not-null\n  key (a)\n",
+      4,
+      BadLine::Order,
+    ),
+    (
+      "cribble-schema 1\ntable a\n  entity A\n  column a member a storage i64 not-null\n  column b member b storage i64 not-null\n  key (a)\n  key (b)\n",
+      7,
+      BadLine::Order,
+    ),
+    // column roles must match the section's entity/elements headers
+    (
+      "cribble-schema 1\ntable a\n  elements of B member c list\n  column a member a storage i64 not-null\n  key (a)\n",
+      4,
+      BadLine::Place,
+    ),
+    (
+      "cribble-schema 1\ntable a\n  elements of B member c list\n  column a present a storage bool not-null\n  key (a)\n",
+      4,
+      BadLine::Place,
+    ),
+    (
+      "cribble-schema 1\ntable a\n  entity A\n  column a element a storage i64 not-null\n  key (a)\n",
+      4,
+      BadLine::Place,
+    ),
+    (
+      "cribble-schema 1\ntable a\n  entity A\n  column a parent a storage i64 not-null\n  key (a)\n",
+      4,
+      BadLine::Place,
+    ),
+    (
+      "cribble-schema 1\ntable a\n  entity A\n  column a value storage i64 not-null\n  key (a)\n",
+      4,
+      BadLine::Place,
+    ),
+  ];
+  for (text, line, reason) in single_only {
+    let why = text.parse::<Schema>().unwrap_err();
+    assert_eq!(why, BadSchema::new(line, reason), "{text}: {why}");
   }
   // some are wrong for a line behind them, and are told there
   let refused = [
@@ -1777,7 +1839,7 @@ view b
   assert!("cribble-schema 1\n".parse::<Schema>().is_ok());
 }
 
-/// Where memory is refused there is no schema, and none that lacks a line.
+/// Where memory is refused there is no schema, no check statements, and none that lacks a line.
 #[test]
 fn memory() {
   let written = whole_or_out_of_memory(|alloc| text(all(alloc), NullOrder::Smallest));
@@ -1786,5 +1848,250 @@ fn memory() {
     Ok(schema) => schema.to_string(),
     Err(why) => why.to_string(),
   });
-  assert!(written > 50 && read > 10, "{written} and {read}");
+  let rich = "\
+cribble-schema 1
+table item
+  entity Item
+  column code member code storage text max 40 not-null values-checked
+  column id member id storage i64 not-null
+  column seen member seen storage unix-ms null
+  column wide member wide storage decimal(76,18) null
+  key (id)
+  index (seen) by (id)
+  reference (id) to item (id) enforced
+view shown
+  entity Item
+  column id member id storage i64 not-null
+";
+  let checked = whole_or_out_of_memory(|alloc| {
+    let schema = match Schema::read_in(rich, alloc) {
+      Ok(schema) => schema,
+      Err(why) => return why.to_string(),
+    };
+    match schema.check_text(Sqlite) {
+      Ok(checks) => checks.iter().collect::<Vec<_>>().join("\n;\n"),
+      Err(why) => why.to_string(),
+    }
+  });
+  assert!(
+    written > 50 && read > 10 && checked > 20,
+    "{written}, {read}, and {checked}"
+  );
+}
+
+/// When a table and a view share a collection's elements table, the elements table stays a `table`
+/// with its key, indexes, and checks regardless of registration order.
+#[test]
+fn table_beats_view_for_shared_elements() {
+  const OPEN_BOARDS: Name<Board> = Name::new("open_board");
+  let base = || {
+    let ties = Elements::new()
+      .unchecked(Tie::AT)
+      .index(Index::on(Tie::PROJECT_ID));
+    Table::new(BOARDS)
+      .lacks(Board::TIES.each(Tie::ISSUE))
+      .elements(Board::TIES, ties)
+  };
+  let view = || Table::view(OPEN_BOARDS).like(BOARDS);
+  let first = text(
+    Tables::builder(Sqlite)
+      .with_instants(Storage::UnixMs)
+      .with(base())
+      .with(view()),
+    NullOrder::Smallest,
+  );
+  let second = text(
+    Tables::builder(Sqlite)
+      .with_instants(Storage::UnixMs)
+      .with(view())
+      .with(base()),
+    NullOrder::Smallest,
+  );
+  assert_eq!(first, second);
+  stands(&first);
+  let ties = section(&first, "board_ties");
+  assert!(ties.starts_with("table board_ties\n"), "{ties}");
+  assert!(
+    ties.contains("  column at element at storage unix-ms null unchecked\n"),
+    "{ties}"
+  );
+  assert!(ties.contains("  key (board_name, position)\n"), "{ties}");
+  assert!(
+    ties.contains("  index (project_id) by (board_name)\n"),
+    "{ties}"
+  );
+}
+
+/// `Builder::unchecked` emits `unchecked` on every form-checked column of tables, and never on
+/// views or on forms that have no check of their own.
+#[test]
+fn builder_unchecked_in_schema() {
+  let base = || {
+    Tables::builder(Sqlite)
+      .with_instants(Storage::UnixMs)
+      .unchecked()
+      .with(project(Table::new(PROJECTS)))
+      .with(project(Table::view(Name::new("seen_project"))).like(PROJECTS))
+  };
+  let s = text(base(), NullOrder::Smallest);
+  stands(&s);
+  let proj = section(&s, "project");
+  assert!(
+    proj.contains("  column opened member opened storage unix-ms not-null unchecked\n"),
+    "{proj}"
+  );
+  assert!(
+    proj.contains("  column name member name storage text max 80 not-null\n"),
+    "{proj}"
+  );
+  let view = section(&s, "seen_project");
+  assert!(!view.contains("unchecked"), "{view}");
+}
+
+/// Implicit parent and position keys of elements lodged in an entity's table follow
+/// `Settings::null_order()` and key direction.
+#[test]
+fn lodged_elements_follow_null_order() {
+  #[derive(Clone, cribble::Composite)]
+  struct Note {
+    text: Option<String>,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Book {
+    #[cribble(key)]
+    id: i64,
+    notes: Vec<Note>,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Slip {
+    #[cribble(key)]
+    id: i64,
+    book: Option<i64>,
+    place: Option<i64>,
+    text: Option<String>,
+  }
+
+  let make = |nulls| {
+    let notes = Elements::new()
+      .table("slip")
+      .parent(["book"])
+      .position("place")
+      .index(Index::on(Note::TEXT).by([Note::TEXT.desc().nulls_first()]));
+    let books = Table::new(Name::<Book>::new("book")).elements(Book::NOTES, notes);
+    let set = Tables::builder(Sqlite)
+      .with(books)
+      .with(Table::new(Name::<Slip>::new("slip")));
+    let s = text(set, nulls);
+    stands(&s);
+    section(&s, "slip")
+  };
+
+  for (nulls, place_nulls, book_nulls) in [
+    (NullOrder::Smallest, "first", "last"),
+    (NullOrder::Largest, "last", "first"),
+    (NullOrder::First, "first", "first"),
+    (NullOrder::Last, "last", "last"),
+    (NullOrder::Explicit, "first", "first"),
+  ] {
+    let slip = make(nulls);
+    assert!(
+      slip.contains(&format!("  unique (book) by (place nulls {place_nulls})\n")),
+      "{nulls:?}:\n{slip}"
+    );
+    assert!(
+      slip.contains(&format!(
+        "  index (text) by (book desc nulls {book_nulls})\n"
+      )),
+      "{nulls:?}:\n{slip}"
+    );
+  }
+}
+
+/// When two sides of a shared table spell the table or a column in different ASCII case, the schema
+/// keeps one canonical spelling (independent of registration order) and round-trips through
+/// `Schema::from_str`.
+#[test]
+fn shared_table_case_folding_is_canonical() {
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Owner {
+    #[cribble(key)]
+    id: i64,
+    items: Vec<Entry>,
+  }
+
+  #[derive(Clone, cribble::Composite)]
+  struct Entry {
+    #[cribble(ref(owner = Owner))]
+    owner_id: i64,
+  }
+
+  #[derive(cribble::Entity)]
+  #[cribble(unguarded)]
+  struct Row {
+    #[cribble(key)]
+    id: i64,
+    owner_id: i64,
+    parent: Option<i64>,
+    place: Option<i64>,
+  }
+
+  let owners = || {
+    let items = Elements::new()
+      .table("ROW")
+      .parent(["PARENT"])
+      .position("PLACE")
+      .column(Entry::OWNER_ID, "OWNER_ID");
+    Table::new(Name::<Owner>::new("owner")).elements(Owner::ITEMS, items)
+  };
+  let rows = || Table::new(Name::<Row>::new("row"));
+  let a = text(
+    Tables::builder(Sqlite).with(owners()).with(rows()),
+    NullOrder::Smallest,
+  );
+  let b = text(
+    Tables::builder(Sqlite).with(rows()).with(owners()),
+    NullOrder::Smallest,
+  );
+  assert_eq!(a, b);
+  stands(&a);
+  let row = section(&a, "row");
+  assert!(
+    row.contains("  reference (owner_id) to owner (id)\n"),
+    "{row}"
+  );
+
+  // two tables sharing a collection's elements table with different ASCII case
+  let b1 = || {
+    let ties = Elements::new().table("Ties").column(Tie::NO, "NO");
+    Table::new(BOARDS)
+      .lacks(Board::TIES.each(Tie::ISSUE))
+      .elements(Board::TIES, ties)
+  };
+  let b2 = || {
+    let ties = Elements::new().table("ties").column(Tie::NO, "no");
+    Table::new(Name::<Board>::new("old_board"))
+      .lacks(Board::TIES.each(Tie::ISSUE))
+      .elements(Board::TIES, ties)
+  };
+  let first = text(
+    Tables::builder(Sqlite)
+      .with_instants(Storage::UnixMs)
+      .with(b1())
+      .with(b2()),
+    NullOrder::Smallest,
+  );
+  let second = text(
+    Tables::builder(Sqlite)
+      .with_instants(Storage::UnixMs)
+      .with(b2())
+      .with(b1()),
+    NullOrder::Smallest,
+  );
+  assert_eq!(first, second);
+  stands(&first);
 }
