@@ -1,5 +1,8 @@
 //! The order of rows in memory, and a page of them.
-use super::*;
+use super::{
+  heap::{heap, sink, sorted},
+  *,
+};
 use crate::{
   Gate, Page, PageToken,
   page::More,
@@ -9,7 +12,7 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-impl<E, A: Allocator + Clone> Matcher<'_, E, A> {
+impl<E, A: Allocator + Clone> Matcher<'_, '_, E, A> {
   /// How one row stands to another in the order of the query. No two rows of different keys are level.
   ///
   /// The last rows have the same order as the first ones.
@@ -115,8 +118,7 @@ impl<E, A: Allocator + Clone> Matcher<'_, E, A> {
 
   /// The first of these rows, one more than the page has, in order.
   ///
-  /// They lie as a heap, the last of them on top, until all were seen. A sort of the standard library
-  /// may panic if an order changes beneath it, as that of a row by hand can.
+  /// They lie as a heap, the last of them on top, until all were seen.
   fn first<T>(
     &self,
     rows: impl Iterator<Item = T>,
@@ -128,9 +130,7 @@ impl<E, A: Allocator + Clone> Matcher<'_, E, A> {
       if best.len() < most {
         best.push(row);
         if best.len() == most {
-          for at in (0..most / 2).rev() {
-            sink(&mut best, at, &order)
-          }
+          heap(&mut best, &order)
         }
       } else if order(&row, &best[0]).is_lt() {
         best[0] = row;
@@ -138,31 +138,9 @@ impl<E, A: Allocator + Clone> Matcher<'_, E, A> {
       }
     }
     if best.len() < most {
-      for at in (0..best.len() / 2).rev() {
-        sink(&mut best, at, &order)
-      }
+      heap(&mut best, &order)
     }
-    for end in (1..best.len()).rev() {
-      best.swap(0, end);
-      sink(&mut best[..end], 0, &order)
-    }
+    sorted(&mut best, &order);
     Ok(best)
-  }
-}
-
-/// Lets what stands at that place of a heap down to where nothing beneath it comes later.
-fn sink<T>(heap: &mut [T], mut at: usize, order: &impl Fn(&T, &T) -> Ordering) {
-  loop {
-    let mut last = at;
-    for below in [2 * at + 1, 2 * at + 2] {
-      if below < heap.len() && order(&heap[below], &heap[last]).is_gt() {
-        last = below
-      }
-    }
-    if last == at {
-      return;
-    }
-    heap.swap(at, last);
-    at = last
   }
 }

@@ -1446,7 +1446,8 @@ impl<S, T, M, A: Allocator + Clone> Link<S, T, M, A> {
     self.any(always).not()
   }
 
-  /// How many visible rows there are.
+  /// How many visible rows there are. One that two elements of a list name counts twice; a row whose
+  /// own list names this one twice counts once.
   pub fn count(self) -> Count<S, A>
   where
     M: ToMany,

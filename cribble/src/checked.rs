@@ -1,6 +1,6 @@
 //! A request that may be asked.
 use crate::{
-  Cost, Entity, Filter, Matcher, Meta, OutOfMemory, Rejection,
+  Cost, Entity, Filter, Loaded, Matcher, Meta, OutOfMemory, Rejection,
   guard::{GuardWord, NeedsGuard, Ready},
   plan::{MadeFrom, Plan},
 };
@@ -170,8 +170,113 @@ impl<E: Entity, A: Allocator + Clone> Checked<E, Ready, A> {
   }
 
   /// Whatever tells in memory which rows meet it. It is refused where rows of a relation are needed,
-  /// in a guard too: those are not at hand.
-  pub fn matcher(&self) -> Result<Matcher<'_, E, A>, Rejection> {
-    Matcher::new(&self.plan)
+  /// in a guard too: [`matcher_with`](Self::matcher_with) takes those.
+  pub fn matcher(&self) -> Result<Matcher<'_, 'static, E, A>, Rejection> {
+    Matcher::new(&self.plan, &Loaded::new())
+  }
+
+  /// The same with the rows of other entities at hand. Each entity to which a relation leads needs all
+  /// of its rows there, in a guard too, or it is refused with the relation's name; an empty slice says
+  /// that there are none. That refusal is the server's own fault and nothing for a client: it may name
+  /// what only a guard passes. The rows that are held against the query are not taken for them, though a
+  /// relation leads to their own entity.
+  ///
+  /// The guard of each entity is run here, once for each of its rows, over the rows as they are. A row
+  /// that it hides is as one that is not there. So the rows that the viewer may not see are needed too: a
+  /// guard that asks for none of them lets pass what it should hide where they are left out.
+  ///
+  /// The matcher borrows the rows, and knows of no change to which there are. A row that changes
+  /// meanwhile keeps what its guard said of it, and is read as it is now: make a new matcher then.
+  ///
+  /// What a row costs then is the product of the rows behind each key: three relations inside each
+  /// other, each by a name that forty rows share, are 64,000 rows for each one. No limit of the gate
+  /// knows how many there are: [`Limits::with_factor`](crate::Limits::with_factor) is the service's own word
+  /// for that.
+  ///
+  /// ```
+  /// # use cribble::{path::*, *};
+  /// # struct Project {
+  /// #   id: i64,
+  /// #   name: String,
+  /// # }
+  /// # impl Project {
+  /// #   const ID: Path<Project, i64> = Path::new(0);
+  /// #   const NAME: Path<Project, String> = Path::new(1);
+  /// # }
+  /// # impl Row for Project {
+  /// #   type Of = Self;
+  /// #   fn cell(&self, member: u16) -> Cell<'_> {
+  /// #     match member {
+  /// #       0 => Cell::Value(<i64 as Scalar>::lower(&self.id).into()),
+  /// #       1 => Cell::Value(<String as Scalar>::lower(&self.name).into()),
+  /// #       _ => Cell::Null,
+  /// #     }
+  /// #   }
+  /// #   fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+  /// #     None
+  /// #   }
+  /// # }
+  /// # impl Members for Project {
+  /// #   type Guarding = guard::Ready;
+  /// #   const PARTS: Parts =
+  /// #     Parts::new("Project", &[Project::ID.named("id"), Project::NAME.named("name")], &[]);
+  /// # }
+  /// # impl Entity for Project {
+  /// #   type Key = i64;
+  /// #   type KeyPaths = (Path<Project, i64>,);
+  /// #   const KEY: Self::KeyPaths = (Project::ID,);
+  /// # }
+  /// # struct Issue {
+  /// #   id: i64,
+  /// #   project: i64,
+  /// # }
+  /// # impl Issue {
+  /// #   const ID: Path<Issue, i64> = Path::new(0);
+  /// #   const PROJECT_ID: Path<Issue, i64> = Path::new(1);
+  /// #   const PROJECT: Link<Issue, Project, One> =
+  /// #     Link::reference(0, "project", &[pair(Issue::PROJECT_ID, Project::ID)]);
+  /// # }
+  /// # impl Row for Issue {
+  /// #   type Of = Self;
+  /// #   fn cell(&self, member: u16) -> Cell<'_> {
+  /// #     match member {
+  /// #       0 => Cell::Value(<i64 as Scalar>::lower(&self.id).into()),
+  /// #       1 => Cell::Value(<i64 as Scalar>::lower(&self.project).into()),
+  /// #       _ => Cell::Null,
+  /// #     }
+  /// #   }
+  /// #   fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+  /// #     None
+  /// #   }
+  /// # }
+  /// # impl Members for Issue {
+  /// #   type Guarding = guard::Ready;
+  /// #   const PARTS: Parts = Parts::new(
+  /// #     "Issue",
+  /// #     &[Issue::ID.named("id"), Issue::PROJECT_ID.named("project_id")],
+  /// #     &[Issue::PROJECT.raw()],
+  /// #   );
+  /// # }
+  /// # impl Entity for Issue {
+  /// #   type Key = i64;
+  /// #   type KeyPaths = (Path<Issue, i64>,);
+  /// #   const KEY: Self::KeyPaths = (Issue::ID,);
+  /// # }
+  /// # fn main() -> Result<(), Rejection> {
+  /// # let settings = Settings::new();
+  /// # let gate = Gate::untrusted(&settings);
+  /// let query = gate.check(Issue::PROJECT.then(Project::NAME).eq("tern".into()))?;
+  /// let projects = [Project { id: 1, name: "tern".into() }, Project { id: 2, name: "gull".into() }];
+  /// let of = query.matcher_with(&Loaded::new().with(&projects))?;
+  /// assert!(of.matches(&Issue { id: 1, project: 1 }));
+  /// assert!(!of.matches(&Issue { id: 2, project: 2 }));
+  /// # Ok(())
+  /// # }
+  /// ```
+  pub fn matcher_with<'q, 'r, B: Allocator>(
+    &'q self,
+    loaded: &Loaded<'r, B>,
+  ) -> Result<Matcher<'q, 'r, E, A>, Rejection> {
+    Matcher::new(&self.plan, loaded)
   }
 }

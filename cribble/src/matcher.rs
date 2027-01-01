@@ -1,26 +1,30 @@
 //! Whether a row meets a checked query, how two rows stand in its order, and a page of them, told in
 //! memory.
 //!
-//! It reads the plan as a backend does, and has no second form of it. It calls itself for each group
-//! and each collection, no deeper than the caps let: 32 and 8. A whole composite that is compared adds
-//! up to three groups, and a scope to which the server's code added has one more.
+//! It reads the plan as a backend does, and has no second form of it. It calls itself for each group,
+//! and for each collection and relation, no deeper than the caps let: 32 and 8. A whole composite that
+//! is compared adds up to three groups, and a scope to which the server's code added has one more.
 use crate::{
-  Cell, Number, Op, OutOfMemory, Quant, Rejection, Row, Steps, ValueRef,
+  Cell, Loaded, Meta, Number, Op, OutOfMemory, Quant, Rejection, Row, Steps, ValueRef,
+  loaded::Loose,
   memory::Room,
   number::Limbs,
   op::Subject,
-  plan::{Each, Guard, Keys, Node, Order, Part, Plan, Position, Test, Tree},
+  plan::{Each, Guard, Keys, Node, Order, Part, Plan, Position, Related, Test, Tree},
   reach::collection,
   rejection::{NeedsRowsRejection, NoGuardRejection, NotYetRejection},
   request::KeyList,
 };
 use core::{cmp::Ordering, fmt, marker::PhantomData, ops::Bound};
+use related::{Index, Way};
 use std::{
   alloc::{Allocator, Global},
   vec::Vec,
 };
 
+mod heap;
 mod page;
+mod related;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +32,9 @@ mod tests;
 /// borrows the query, and what it adds lies in the same memory. No row asks for memory.
 ///
 /// A row is read as it lies, so it may be one that is not stored yet, or one that is no longer.
+///
+/// `'q` is the query, and `'r` the rows of other entities that it reads
+/// ([`matcher_with`](crate::Checked::matcher_with)).
 ///
 /// ```
 /// # use cribble::{guard::NeedsGuard, Cell, Entity, Filter, Gate, Guarded, Members, Parts, Path, Row};
@@ -96,11 +103,12 @@ mod tests;
 /// # Ok(())
 /// # }
 /// ```
-pub struct Matcher<'q, E, A: Allocator = Global> {
-  /// `None`: the entity has no guard, or the query waives it.
-  guard: Option<Lookup<'q, A>>,
-  /// The scope, and then the filter.
-  asked: Vec<Lookup<'q, A>, A>,
+pub struct Matcher<'q, 'r, E, A: Allocator = Global> {
+  /// The entity's own guard, over rows as they are. No tree: the entity has none, or the query waives
+  /// it.
+  guard: Trees<'q, 'r, A>,
+  /// The scope, and then the filter, over the rows that may be seen.
+  asked: Trees<'q, 'r, A>,
   keys: Option<Named<'q, A>>,
   plan: &'q Plan<A>,
   order: &'q Order<A>,
@@ -113,7 +121,7 @@ pub struct Matcher<'q, E, A: Allocator = Global> {
   of: PhantomData<fn() -> E>,
 }
 
-impl<E, A: Allocator> fmt::Debug for Matcher<'_, E, A> {
+impl<E, A: Allocator> fmt::Debug for Matcher<'_, '_, E, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Matcher")
       .field("guard", &self.guard)
@@ -123,39 +131,98 @@ impl<E, A: Allocator> fmt::Debug for Matcher<'_, E, A> {
   }
 }
 
-impl<'q, E, A: Allocator + Clone> Matcher<'q, E, A> {
-  /// Asks for the guard before anything else, and refuses what it cannot tell from a row alone.
-  pub(crate) fn new(plan: &'q Plan<A>) -> Result<Self, Rejection> {
+/// An entity whose rows are read, and what stands before them.
+struct Door<'q, A: Allocator> {
+  of: &'static Meta,
+  /// With how many guards stand before it: they are made into trees in the order of their doors.
+  guard: Option<(usize, &'q Tree<A>)>,
+}
+
+impl<'q, 'r, E, A: Allocator + Clone> Matcher<'q, 'r, E, A> {
+  /// The order of these steps is why no hidden row gets to where the question looks: each guard is
+  /// asked for before a row is read, then runs over rows as they are, and only what it lets pass is
+  /// put where the scope and the filter find it.
+  pub(crate) fn new<B: Allocator>(
+    plan: &'q Plan<A>,
+    loaded: &Loaded<'r, B>,
+  ) -> Result<Self, Rejection> {
     let alloc = plan.alloc();
-    let guard = match plan.guards().of(plan.meta())? {
-      Guard::By(tree) => Some(Lookup::new(plan, tree)?),
-      Guard::None | Guard::Waived(_) => None,
-    };
-    let (mut asked, mut keys, mut from) = (Vec::new_in(alloc), None, None);
+    let (mut trees, mut keys, mut from) = (Vec::new_in(alloc.clone()), None, None);
     for part in plan.parts()? {
       match part {
-        // another entity's guard stands before rows that are not read here
+        // each is asked for by the entity that it stands before
         Part::Guard(_) => {}
-        Part::Scope(tree) | Part::Filter(tree) => asked.give(Lookup::new(plan, tree)?)?,
-        Part::Keys(named) => keys = Some(Named::new(plan, named)?),
+        Part::Scope(tree) | Part::Filter(tree) => trees.give(tree)?,
+        Part::Keys(named) => keys = Some(named),
         Part::Seek(seek) => from = Some(seek.from()),
-        Part::Order(order) => {
-          let mut routes = order.keys().iter().map(|key| key.member().route());
-          if let Some(link) = routes.find_map(<[u16]>::first) {
-            let field = plan.links()[usize::from(*link)].path();
-            return Err(Rejection::NeedsRows(NeedsRowsRejection::new(field)));
-          }
-        }
+        Part::Order(_) => {}
         // it does not say which rows are in the answer
         Part::With(_) => {}
       }
     }
+    let order = plan.order();
+    let doors = doors(plan, &trees)?;
+    loaded.whole()?;
+    let guards = || doors.iter().filter_map(|door| Some(door.guard?.1));
+    let raw = ways(plan, loaded, guards().flat_map(Tree::passed))?;
+    let shown = ways(plan, loaded, trees.iter().flat_map(|tree| tree.passed()))?;
+    for link in order.passed() {
+      rows(plan, loaded, link).map(drop)?
+    }
+    if order.passed().next().is_some() {
+      return Err(Rejection::NotYet(NotYetRejection::new(
+        "an order through a relation in memory",
+      )));
+    }
+
+    // rows as they are, for the guards alone: none of them is asked inside another
+    let mut guard = Trees::new_in(alloc.clone());
+    for way in raw {
+      let rows = rows(plan, loaded, way.link())?;
+      guard.indexes.give(Index::new(way, rows, &alloc)?)?
+    }
+    for tree in guards() {
+      guard.give(plan, tree)?
+    }
+
+    let mut seen: Vec<(&'static Meta, Vec<Loose<'r>, A>), A> = Vec::new_in(alloc.clone());
+    let mut asked = Trees::new_in(alloc.clone());
+    for way in shown {
+      let of = plan.links()[usize::from(way.link())].far();
+      if !seen.iter().any(|(one, _)| *one == of) {
+        let Some(door) = doors.iter().find(|door| door.of == of) else {
+          return Err(Rejection::NoGuard(NoGuardRejection::new(of)));
+        };
+        let mut pass = Vec::new_in(alloc.clone());
+        for row in rows(plan, loaded, way.link())? {
+          let passes = |(place, _)| guard.holds(place, Cell::Row(row));
+          if door.guard.is_none_or(passes) {
+            pass.give(row)?
+          }
+        }
+        seen.give((of, pass))?
+      }
+      let rows = seen.iter().filter(|(one, _)| *one == of);
+      let rows = rows.flat_map(|(_, rows)| rows.iter().copied());
+      asked.indexes.give(Index::new(way, rows, &alloc)?)?
+    }
+    for tree in trees {
+      asked.give(plan, tree)?
+    }
+
+    // the entity itself is the first door. The guards of the others have done their work, and what only
+    // they read goes with them; what its own reads was made first, and keeps its place
+    let own = doors[0].guard.map(|(_, tree)| tree);
+    guard.trees.truncate(usize::from(own.is_some()));
+    let reads = |link: u16| own.is_some_and(|tree| tree.passed().any(|one| one == link));
+    guard.indexes.retain(|index| reads(index.link()));
+    let keys = keys.map(|keys| Named::new(plan, keys)).transpose()?;
     Ok(Self {
       guard,
       asked,
       keys,
       plan,
-      order: plan.order(),
+      order,
       from,
       last: plan.take().is_last(),
       size: plan.take().size().unwrap_or(0) as usize,
@@ -171,17 +238,112 @@ impl<'q, E, A: Allocator + Clone> Matcher<'q, E, A> {
 
   pub(crate) fn tells(&self, row: &dyn Row) -> bool {
     let cell = Cell::Row(row);
-    self.guard.as_ref().is_none_or(|by| by.holds(0, cell))
+    self.guard.all(cell)
       && self.keys.as_ref().is_none_or(|by| by.has(cell))
-      && self.asked.iter().all(|by| by.holds(0, cell))
+      && self.asked.all(cell)
       && self.is_beyond(row)
+  }
+}
+
+/// The entity that is asked for, and then each to which the scope, the filter or the order leads: a
+/// guarded one without its guard is refused, whether its rows are at hand or not.
+fn doors<'q, A: Allocator + Clone>(
+  plan: &'q Plan<A>,
+  asked: &[&'q Tree<A>],
+) -> Result<Vec<Door<'q, A>, A>, Rejection> {
+  let (mut doors, mut guards): (Vec<Door<'q, A>, A>, _) = (Vec::new_in(plan.alloc()), 0);
+  let asked = asked.iter().flat_map(|tree| tree.passed());
+  let links = asked.chain(plan.order().passed());
+  let far = links.map(|link| plan.links()[usize::from(link)].far());
+  for of in core::iter::once(plan.meta()).chain(far) {
+    if doors.iter().any(|door| door.of == of) {
+      continue;
+    }
+    let guard = match plan.guards().of(of)? {
+      Guard::By(tree) => {
+        guards += 1;
+        Some((guards - 1, tree))
+      }
+      Guard::None | Guard::Waived(_) => None,
+    };
+    doors.give(Door { of, guard })?
+  }
+  Ok(doors)
+}
+
+/// The rows to which that relation leads, if they were given.
+fn rows<'a, 'r, A: Allocator, B: Allocator>(
+  plan: &Plan<A>,
+  loaded: &'a Loaded<'r, B>,
+  link: u16,
+) -> Result<impl Iterator<Item = Loose<'r>> + use<'a, 'r, A, B>, Rejection> {
+  let reach = &plan.links()[usize::from(link)];
+  let rows = loaded.of(reach.far());
+  rows.ok_or_else(|| Rejection::NeedsRows(NeedsRowsRejection::new(reach.path())))
+}
+
+/// What each of these relations compares, each relation once. It is refused where its rows are not at
+/// hand.
+fn ways<A: Allocator + Clone, B: Allocator>(
+  plan: &Plan<A>,
+  loaded: &Loaded<'_, B>,
+  links: impl Iterator<Item = u16>,
+) -> Result<Vec<Way<A>, A>, Rejection> {
+  let alloc = plan.alloc();
+  let mut ways: Vec<Way<A>, A> = Vec::new_in(alloc.clone());
+  for link in links {
+    if ways.iter().any(|way| way.link() == link) {
+      continue;
+    }
+    rows(plan, loaded, link).map(drop)?;
+    ways.give(Way::new(link, &plan.links()[usize::from(link)], &alloc)?)?
+  }
+  Ok(ways)
+}
+
+/// Trees, and the rows that they find behind relations. A tree reads those of its own set and never of
+/// another: there is one of rows as they are, for guards, and one of rows that may be seen.
+struct Trees<'q, 'r, A: Allocator> {
+  indexes: Vec<Index<'r, A>, A>,
+  trees: Vec<Lookup<'q, A>, A>,
+}
+
+impl<A: Allocator> fmt::Debug for Trees<'_, '_, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.trees.fmt(f)
+  }
+}
+
+impl<'q, A: Allocator + Clone> Trees<'q, '_, A> {
+  fn new_in(alloc: A) -> Self {
+    Self {
+      indexes: Vec::new_in(alloc.clone()),
+      trees: Vec::new_in(alloc),
+    }
+  }
+
+  /// It is refused where a relation that it passes has no index here.
+  fn give(&mut self, plan: &'q Plan<A>, tree: &'q Tree<A>) -> Result<(), Rejection> {
+    let tree = Lookup::new(plan, tree, &self.indexes)?;
+    Ok(self.trees.give(tree)?)
+  }
+}
+
+impl<A: Allocator> Trees<'_, '_, A> {
+  fn all(&self, row: Cell<'_>) -> bool {
+    (0..self.trees.len()).all(|n| self.holds(n, row))
+  }
+
+  fn holds(&self, n: usize, row: Cell<'_>) -> bool {
+    let (lookup, indexes) = (&self.trees[n], &self.indexes[..]);
+    Reading { lookup, indexes }.holds(0, row)
   }
 }
 
 /// A tree, and what its tests look up.
 struct Lookup<'q, A: Allocator> {
   tree: &'q Tree<A>,
-  /// Of each node, where its part of `all` begins.
+  /// Of each node, where its part of `all` begins; of a relation, the place of its index.
   from: Vec<u32, A>,
   /// Of a list its operands or keys, by their places, the smallest first. Of a needle, for each of
   /// its bytes how many before it are its own beginning.
@@ -195,7 +357,11 @@ impl<A: Allocator> fmt::Debug for Lookup<'_, A> {
 }
 
 impl<'q, A: Allocator + Clone> Lookup<'q, A> {
-  fn new(plan: &'q Plan<A>, tree: &'q Tree<A>) -> Result<Self, Rejection> {
+  fn new(
+    plan: &'q Plan<A>,
+    tree: &'q Tree<A>,
+    indexes: &[Index<'_, A>],
+  ) -> Result<Self, Rejection> {
     let alloc = plan.alloc();
     let (mut from, mut all) = (Vec::new_in(alloc.clone()), Vec::new_in(alloc));
     if tree.nodes().is_empty() {
@@ -203,13 +369,19 @@ impl<'q, A: Allocator + Clone> Lookup<'q, A> {
       return Err(Rejection::NoGuard(NoGuardRejection::new(plan.meta())));
     }
     from.room(tree.nodes().len())?;
-    for node in tree.nodes() {
+    for (at, node) in tree.nodes().iter().enumerate() {
       from.push(all.len() as u32);
       match node {
         Node::Always | Node::Never | Node::And(_) | Node::Or(_) | Node::Each(_) => {}
         Node::Related(related) => {
-          let field = plan.links()[usize::from(related.link())].path();
-          return Err(Rejection::NeedsRows(NeedsRowsRejection::new(field)));
+          let place = indexes
+            .iter()
+            .position(|index| index.link() == related.link());
+          let Some(place) = place else {
+            let field = plan.links()[usize::from(related.link())].path();
+            return Err(Rejection::NeedsRows(NeedsRowsRejection::new(field)));
+          };
+          from[at] = place as u32
         }
         Node::Keys(of) => sort(&mut all, tree.keys(of).len(), |a, b| {
           tree.key(of, a).cmp(tree.key(of, b))
@@ -242,10 +414,16 @@ impl<'q, A: Allocator + Clone> Lookup<'q, A> {
   }
 }
 
-impl<A: Allocator> Lookup<'_, A> {
+/// A tree while it is held against a row, with the set that it was made for.
+struct Reading<'a, 'q, 'r, A: Allocator> {
+  lookup: &'a Lookup<'q, A>,
+  indexes: &'a [Index<'r, A>],
+}
+
+impl<A: Allocator> Reading<'_, '_, '_, A> {
   /// Whether the node at that place holds, of a row, of an element, or of how many there are.
   fn holds(&self, at: usize, here: Cell<'_>) -> bool {
-    match &self.tree.nodes()[at] {
+    match &self.lookup.tree.nodes()[at] {
       Node::Always => true,
       Node::Never => false,
       Node::And(_) => self.inside(at).all(|at| self.holds(at, here)),
@@ -253,14 +431,13 @@ impl<A: Allocator> Lookup<'_, A> {
       Node::Test(test) => self.test(at, test, here),
       Node::Keys(keys) => self.key(at, keys, here),
       Node::Each(each) => self.each(at, each, here),
-      // no matcher has such a node
-      Node::Related(_) => false,
+      Node::Related(related) => self.related(at, related, here),
     }
   }
 
   /// The nodes right inside that one.
   fn inside(&self, at: usize) -> impl Iterator<Item = usize> {
-    let nodes = self.tree.nodes();
+    let nodes = self.lookup.tree.nodes();
     let end = at + 1 + nodes[at].len() as usize;
     let within = move |at: usize| (at < end).then_some(at);
     let next = move |at: &usize| within(at + 1 + nodes[*at].len() as usize);
@@ -289,6 +466,25 @@ impl<A: Allocator> Lookup<'_, A> {
     holds.is_some_and(|holds| holds != each.is_negated())
   }
 
+  /// A row that is missing, one that may not be seen and a null reference are one: nothing is there.
+  fn related(&self, at: usize, related: &Related, here: Cell<'_>) -> bool {
+    let index = &self.indexes[self.lookup.from[at] as usize];
+    let mut n = 0;
+    let holds = match related.by() {
+      Quant::Is | Quant::Any => index.any(here, &mut |row| self.holds(at + 1, Cell::Row(row))),
+      Quant::All => !index.any(here, &mut |row| !self.holds(at + 1, Cell::Row(row))),
+      Quant::Found => index.any(here, &mut |_| true),
+      Quant::Count => {
+        index.any(here, &mut |_| {
+          n += 1;
+          false
+        });
+        self.holds(at + 1, Cell::Value(Number::int(n).into()))
+      }
+    };
+    holds != related.is_negated()
+  }
+
   /// A null, and a value of another kind than the operand's, meet neither a test nor its `not`.
   fn test(&self, at: usize, test: &Test, here: Cell<'_>) -> bool {
     let cell = match test.subject() {
@@ -302,11 +498,11 @@ impl<A: Allocator> Lookup<'_, A> {
       (_, Cell::Value(v)) => v,
       _ => return false,
     };
-    let (tree, folded) = (self.tree, test.is_folded());
+    let (tree, folded) = (self.lookup.tree, test.is_folded());
     let one = || tree.operand(test, 0).get();
     let passes = match test.op() {
       Op::In => compare(v, one(), folded).map(|_| {
-        let places = &self.all[self.from[at] as usize..][..tree.operands(test).len()];
+        let places = &self.lookup.all[self.lookup.from[at] as usize..][..tree.operands(test).len()];
         let found = places.binary_search_by(|i| {
           let one = tree.operand(test, *i).get();
           // the order is that of the operands, and this asks how one stands to the value
@@ -325,7 +521,7 @@ impl<A: Allocator> Lookup<'_, A> {
         low.zip(high).map(|(low, high)| low && high)
       }
       Op::Infix => texts(v, one()).map(|(v, needle)| {
-        let repeats = &self.all[self.from[at] as usize..][..needle.len()];
+        let repeats = &self.lookup.all[self.lookup.from[at] as usize..][..needle.len()];
         has(v, needle, repeats, folded)
       }),
       Op::Suffix => texts(v, one()).map(|(v, needle)| {
@@ -341,11 +537,12 @@ impl<A: Allocator> Lookup<'_, A> {
 
   /// Several members as one value. Where one of them is null, neither it nor its `not` holds.
   fn key(&self, at: usize, keys: &Keys, here: Cell<'_>) -> bool {
-    let places = &self.all[self.from[at] as usize..][..self.tree.keys(keys).len()];
-    let members = self.tree.members(keys);
+    let places =
+      &self.lookup.all[self.lookup.from[at] as usize..][..self.lookup.tree.keys(keys).len()];
+    let members = self.lookup.tree.members(keys);
     find(
       places,
-      |i| self.tree.key(keys, i),
+      |i| self.lookup.tree.key(keys, i),
       |part| here.at(members[part]),
     )
     .is_some_and(|found| found != keys.is_negated())

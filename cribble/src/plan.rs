@@ -499,6 +499,12 @@ pub enum Part<'a, A: Allocator = Global> {
 }
 
 impl<A: Allocator> Plan<A> {
+  /// The memory in which it lies.
+  #[doc(hidden)]
+  pub fn allocator(&self) -> &A {
+    self.links.allocator()
+  }
+
   /// Every part, each guard first. Whoever prints a statement, or makes a key for one, goes through
   /// this list and matches all of it, and so leaves none out.
   ///

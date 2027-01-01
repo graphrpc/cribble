@@ -78,6 +78,8 @@ pub mod input;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod link;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod loaded;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod matcher;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod memory;
@@ -115,6 +117,7 @@ pub use {
   input::{Filterable, InputFor, Sortable},
   layers::LinkBy,
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
+  loaded::Loaded,
   matcher::Matcher,
   memory::{Memory, OutOfMemory},
   meta::{
@@ -130,7 +133,7 @@ pub use {
     NullUnderNotRejection, OperandRejection, OtherContextRejection, PagingRejection,
     PatternRejection, RefusedRejection, Rejection, ReversedRangeRejection, TokenFault,
     TooLongRejection, UnansweredRejection, UndeclaredBitsRejection, UnfoldedRejection,
-    UnknownRejection, UnsaidNullsRejection, UnstorableRejection,
+    UnknownRejection, UnpairedRejection, UnsaidNullsRejection, UnstorableRejection,
   },
   request::{RawSortKey, Request, SortKey, Wanted},
 };

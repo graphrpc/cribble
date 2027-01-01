@@ -115,7 +115,7 @@ impl<A: Allocator + Clone> Plan<A> {
 
 impl<A: Allocator> Order<A> {
   /// The relations that lead to its keys, by their places among the links.
-  fn passed(&self) -> impl Iterator<Item = u16> {
+  pub(crate) fn passed(&self) -> impl Iterator<Item = u16> {
     let routes = self.keys.iter().map(|key| key.member.route());
     routes.flatten().copied()
   }
@@ -123,7 +123,7 @@ impl<A: Allocator> Order<A> {
 
 impl<A: Allocator> Tree<A> {
   /// The relations whose rows it reads, by their places among the links.
-  fn passed(&self) -> impl Iterator<Item = u16> {
+  pub(crate) fn passed(&self) -> impl Iterator<Item = u16> {
     self.nodes.iter().filter_map(|node| match node {
       Node::Related(related) => Some(related.link),
       _ => None,
