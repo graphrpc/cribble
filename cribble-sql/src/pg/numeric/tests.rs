@@ -53,14 +53,14 @@ fn oracle_encode_text(text: &str) -> Vec<u8> {
 
   let whole_group_count = whole_padded.len() / 4;
   let mut groups: Vec<u16> = Vec::new();
-  for chunk in whole_padded.as_bytes().chunks_exact(4) {
+  for chunk in whole_padded.as_bytes().as_chunks::<4>().0 {
     let val = u16::from(chunk[0] - b'0') * 1000
       + u16::from(chunk[1] - b'0') * 100
       + u16::from(chunk[2] - b'0') * 10
       + u16::from(chunk[3] - b'0');
     groups.push(val);
   }
-  for chunk in frac_padded.as_bytes().chunks_exact(4) {
+  for chunk in frac_padded.as_bytes().as_chunks::<4>().0 {
     let val = u16::from(chunk[0] - b'0') * 1000
       + u16::from(chunk[1] - b'0') * 100
       + u16::from(chunk[2] - b'0') * 10
