@@ -6,6 +6,7 @@ use crate::{
 use core::fmt;
 use std::{
   borrow::ToOwned,
+  boxed::Box,
   collections::{BTreeMap, BTreeSet},
   format,
   string::{String, ToString},
@@ -135,7 +136,11 @@ pub enum Pick {
   },
   /// A scalar, as it was said.
   Scalar(String),
-  /// A definition's own filter.
+  /// A boolean flag, such as `is_null`.
+  Flag,
+  /// A list of another input, without nulls, such as `and`, `or`, `is_in` or `not_in`.
+  List(Box<Pick>),
+  /// A definition's own generated type: its filter, or its operand.
   Own(String),
   /// None, and why.
   Skipped(Skip),
@@ -153,6 +158,8 @@ impl fmt::Display for Pick {
         f.write_str(">")
       }
       Self::Scalar(n) | Self::Own(n) => f.write_str(n),
+      Self::Flag => f.write_str("bool"),
+      Self::List(of) => write!(f, "[{of}]"),
       Self::Skipped(why) => write!(f, "(skipped: {why})"),
     }
   }

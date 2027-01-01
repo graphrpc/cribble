@@ -13,6 +13,8 @@ extern crate std;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod error;
 mod facts;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod filter;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod fixture;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -36,9 +38,10 @@ pub use {
     BitsError, DerivedError, EmptyError, EmptyUniqueError, FlagsError, FoldedError, GuardWordError,
     KeyPartsError, KeySizeError, LayerError, MisplacedError, ModelError, NameError, NestedError,
     NoFilterError, NoMemberError, NoNumberError, NoValueError, NullKeyError, OneFieldError,
-    OperatorsError, PairsError, RepeatedError, SameConstantError, SameNumberError, SameUniqueError,
-    SkippedError, SortPathError, TwiceError, UnstoredError,
+    OperatorsError, PairsError, RepeatedError, SameConstantError, SameFieldError, SameNumberError,
+    SameUniqueError, SkippedError, SortPathError, TwiceError, UnstoredError,
   },
+  filter::{FilterField, FilterFieldKind, FilterModel, SkippedMember, filter_model},
   model::{
     Access, AllocatorParam, AskedAs, BackTie, CatchAll, CompositeShape, Definition, EnumModel,
     EnumValue, Guarding, JoinTie, ManyShape, Member, MethodsAccess, Model, Pair, ReferenceTie,
