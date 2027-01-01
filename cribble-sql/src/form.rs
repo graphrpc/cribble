@@ -243,6 +243,16 @@ impl<A: Allocator> Scratch<A> {
       alloc,
     }
   }
+
+  /// The allocator that backs wide numbers kept in this scratch space.
+  pub(crate) const fn alloc(&self) -> &A {
+    &self.alloc
+  }
+
+  /// Stores a wide number and returns a borrowed view of it.
+  pub(crate) fn keep(&mut self, number: NumberBuf<A>) -> Number<'_> {
+    self.number.insert(number).as_number()
+  }
 }
 
 /// How the values of a member lie in their column, and which values its type has.
@@ -466,7 +476,10 @@ fn spell<A: Allocator + Clone>(n: &Number<'_>, alloc: A) -> Result<Utf8BytesMut<
 }
 
 /// The digits of a coefficient of any width, without its sign.
-fn digits<A: Allocator + Clone>(n: &Number<'_>, alloc: A) -> Result<Vec<u8, A>, OutOfMemory> {
+pub(crate) fn digits<A: Allocator + Clone>(
+  n: &Number<'_>,
+  alloc: A,
+) -> Result<Vec<u8, A>, OutOfMemory> {
   const BY: u128 = 10u128.pow(19);
   let (count, mut left) = (n.limbs(), Vec::new_in(alloc.clone()));
   left.room(count.saturating_add(1))?;
