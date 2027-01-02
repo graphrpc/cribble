@@ -1,0 +1,1269 @@
+//! End-to-end behavioural laws for filters, nulls, empty groups and lists, text folding,
+//! collections, composites, relations, sorting, and cursor pagination over in-memory rows.
+#![allow(dead_code, unexpected_cfgs)]
+
+use cribble::{
+  Borrows, Filter, FilterInput, Gate, Guarded, Limit, Limits, Loaded, More, Nanos, Number,
+  Rejection, Request, Scalar, Settings, SortKey, Take,
+  input::{Matching, Ordered, Presence, TextualOrNull},
+  kind, ops,
+  read::Reader,
+};
+use packvec::{Bytes, Utf8Bytes};
+use std::alloc::Allocator;
+
+// ---- custom scalars
+
+/// Arbitrary-precision decimal value `coeff / 10^scale`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Dec {
+  coeff: i128,
+  scale: u16,
+}
+
+impl Dec {
+  const fn new(coeff: i128, scale: u16) -> Self {
+    Self { coeff, scale }
+  }
+}
+
+impl Scalar for Dec {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Ordered;
+
+  fn lower(v: &Self) -> Number<'_> {
+    Number::int(v.coeff).over(v.scale)
+  }
+}
+
+/// Open enum stored by name whose catch-all carries a number with no stored name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, cribble::Scalar)]
+#[cribble(store = name)]
+enum Status {
+  Active,
+  Paused,
+  Closed,
+  #[cribble(unknown)]
+  Other(u32),
+}
+
+/// Text-kind opaque identifier that supports equality only, never text search or ordering.
+#[derive(Clone, Debug, PartialEq, Eq, cribble::Scalar)]
+#[cribble(ops = equal)]
+struct OpaqueId(String);
+
+/// Nanosecond timestamp scalar wrapper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp(Nanos);
+
+impl Stamp {
+  const fn new(ns: i128) -> Self {
+    Self(Nanos::new(ns))
+  }
+}
+
+impl Scalar for Stamp {
+  type Value = Self;
+  type Kind = kind::Time;
+  type Ops = ops::Ordered;
+
+  fn lower(v: &Self) -> Nanos {
+    v.0
+  }
+}
+
+/// Text scalar whose operator set declares regular expression support so client inputs reach check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PatternText(String);
+
+impl Scalar for PatternText {
+  type Value = Self;
+  type Kind = kind::Text;
+  type Ops = ops::Ops<true, true, true, false, true>;
+
+  fn lower(v: &Self) -> &str {
+    &v.0
+  }
+}
+
+impl Borrows<PatternText> for PatternText {
+  fn lower_borrowed(v: &PatternText) -> &str {
+    &v.0
+  }
+
+  fn storable_borrowed(_: &PatternText) -> Result<(), cribble::Unstorable> {
+    Ok(())
+  }
+}
+
+// ---- composites
+
+#[derive(Clone, Debug, PartialEq, cribble::Composite)]
+#[cribble(ops = equal)]
+struct Detail {
+  code: String,
+  weight: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, cribble::Composite)]
+#[cribble(ops = equal)]
+struct Address {
+  city: String,
+  zip: Option<i64>,
+  detail: Option<Detail>,
+}
+
+#[derive(Clone, Debug, PartialEq, cribble::Composite)]
+#[cribble(ops = equal)]
+struct TagPair {
+  name: String,
+  score: Option<i64>,
+}
+
+// ---- primary unguarded entity for scalar, null, text, collection, composite, and logical tests
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(unguarded)]
+struct Item {
+  #[cribble(key)]
+  id: i64,
+  signed: i64,
+  unsigned: u64,
+  amount: Dec,
+  ratio: f64,
+  active: bool,
+  name: String,
+  raw: Bytes,
+  at: Stamp,
+  status: Status,
+  tag_id: OpaqueId,
+  pattern: PatternText,
+  opt_num: Option<i64>,
+  opt_text: Option<String>,
+  tags: Vec<String>,
+  nums: Vec<i64>,
+  floats: Vec<f64>,
+  decs: Vec<Dec>,
+  flags: Vec<bool>,
+  #[cribble(list(bytes))]
+  blobs: Vec<Bytes>,
+  times: Vec<Stamp>,
+  statuses: Vec<Status>,
+  opt_tags: Option<Vec<String>>,
+  sparse: Vec<Option<i64>>,
+  pairs: Vec<TagPair>,
+  addr: Option<Address>,
+  fixed_addr: Address,
+}
+
+impl Item {
+  fn base(id: i64) -> Self {
+    Self {
+      id,
+      signed: 0,
+      unsigned: 0,
+      amount: Dec::new(0, 0),
+      ratio: 0.0,
+      active: false,
+      name: String::new(),
+      raw: Bytes::from(&b""[..]),
+      at: Stamp::new(0),
+      status: Status::Active,
+      tag_id: OpaqueId(String::new()),
+      pattern: PatternText(String::new()),
+      opt_num: None,
+      opt_text: None,
+      tags: Vec::new(),
+      nums: Vec::new(),
+      floats: Vec::new(),
+      decs: Vec::new(),
+      flags: Vec::new(),
+      blobs: Vec::new(),
+      times: Vec::new(),
+      statuses: Vec::new(),
+      opt_tags: None,
+      sparse: Vec::new(),
+      pairs: Vec::new(),
+      addr: None,
+      fixed_addr: Address {
+        city: String::new(),
+        zip: None,
+        detail: None,
+      },
+    }
+  }
+}
+
+/// Client filter input over `Item` for testing empty sub-filters, `not`, `or`, and `matches`.
+#[derive(Clone, Default)]
+struct ItemFilter {
+  and: Presence<Vec<Presence<ItemFilter>>>,
+  or: Presence<Vec<Presence<ItemFilter>>>,
+  not: Presence<Box<ItemFilter>>,
+  signed: Presence<Ordered<i64>>,
+  opt_text: Presence<TextualOrNull<String>>,
+  pattern: Presence<Matching<PatternText>>,
+}
+
+impl FilterInput for ItemFilter {
+  type Of = Item;
+
+  fn read<A: Allocator + Clone>(&self, r: &mut Reader<'_, Item, A>) {
+    r.and(&self.and);
+    r.or(&self.or);
+    r.not(&self.not);
+    r.member(Item::SIGNED, &self.signed);
+    r.member(Item::OPT_TEXT, &self.opt_text);
+    r.member(Item::PATTERN, &self.pattern);
+  }
+}
+
+// ---- sorting & pagination entities
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(unguarded)]
+struct SortRow {
+  #[cribble(key)]
+  id: String,
+  k1: i64,
+  k2: String,
+  k3: i64,
+  k4: i64,
+  n1: Option<i64>,
+  n2: Option<String>,
+  addr: Option<Address>,
+}
+
+impl SortRow {
+  fn new(id: &str, k1: i64) -> Self {
+    Self {
+      id: id.into(),
+      k1,
+      k2: String::new(),
+      k3: 0,
+      k4: 0,
+      n1: None,
+      n2: None,
+      addr: None,
+    }
+  }
+}
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(unguarded)]
+struct WideKeyRow {
+  #[cribble(key)]
+  id: i64,
+  bucket: i64,
+}
+
+// ---- guarded relation graph (3-hop, 1:1, 1:m, m:n, self-relations)
+
+#[derive(Clone, Copy)]
+struct Viewer {
+  tenant: i64,
+}
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(guarded, backref(teams = Team::ORG))]
+struct Org {
+  #[cribble(key)]
+  id: i64,
+  tenant: i64,
+  name: String,
+  tier: Option<i64>,
+  hq: Option<Address>,
+}
+
+impl Guarded for Org {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    Org::TENANT.eq(by.tenant)
+  }
+}
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(guarded, backref(members = Member::TEAM))]
+struct Team {
+  #[cribble(key)]
+  id: i64,
+  tenant: i64,
+  name: String,
+  #[cribble(ref(org = Org))]
+  org_id: Option<i64>,
+}
+
+impl Guarded for Team {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    Team::TENANT.eq(by.tenant)
+  }
+}
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(guarded, backref(members = Member::GROUPS))]
+struct Group {
+  #[cribble(key)]
+  id: i64,
+  tenant: i64,
+  label: String,
+}
+
+impl Guarded for Group {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    Group::TENANT.eq(by.tenant)
+  }
+}
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(
+  guarded,
+  backref(children = Member::PARENT),
+  backref(partner_of = Member::PARTNER, one),
+  backref(peer_of = Member::PEERS)
+)]
+struct Member {
+  #[cribble(key)]
+  id: i64,
+  tenant: i64,
+  name: String,
+  rank: Option<i64>,
+  #[cribble(ref(team = Team))]
+  team_id: Option<i64>,
+  #[cribble(ref(groups = Group))]
+  group_ids: Vec<i64>,
+  #[cribble(ref(parent = Member))]
+  parent_id: Option<i64>,
+  #[cribble(unique, ref(partner = Member))]
+  partner_id: Option<i64>,
+  #[cribble(ref(peers = Member))]
+  peer_ids: Vec<i64>,
+}
+
+impl Guarded for Member {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    Member::TENANT.eq(by.tenant)
+  }
+}
+
+impl Member {
+  fn new(id: i64, tenant: i64, name: &str) -> Self {
+    Self {
+      id,
+      tenant,
+      name: name.into(),
+      rank: None,
+      team_id: None,
+      group_ids: Vec::new(),
+      parent_id: None,
+      partner_id: None,
+      peer_ids: Vec::new(),
+    }
+  }
+}
+
+// ---- compound foreign key entities
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(unguarded, key(region, code))]
+struct Zone {
+  region: String,
+  code: i64,
+  label: String,
+}
+
+#[derive(Clone, cribble::Entity)]
+#[cribble(unguarded, ref(zone = Zone, by(zone_region, zone_code)))]
+struct Node {
+  #[cribble(key)]
+  id: i64,
+  zone_region: Option<String>,
+  zone_code: Option<i64>,
+}
+
+// ---- helpers
+
+fn match_items(filter: Filter<Item>, rows: &[Item]) -> Vec<i64> {
+  let settings = Settings::new();
+  let query = Gate::trusted(&settings).check(filter).unwrap();
+  let matcher = query.matcher().unwrap();
+  rows
+    .iter()
+    .filter(|r| matcher.matches(*r))
+    .map(|r| r.id)
+    .collect()
+}
+
+fn match_client_items(input: &ItemFilter, rows: &[Item]) -> Vec<i64> {
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let req = gate.read(input);
+  let query = gate.check(req).unwrap();
+  let matcher = query.matcher().unwrap();
+  rows
+    .iter()
+    .filter(|r| matcher.matches(*r))
+    .map(|r| r.id)
+    .collect()
+}
+
+fn sort_ids<K: IntoIterator<Item = SortKey<SortRow>>>(order: K, rows: &[SortRow]) -> Vec<String> {
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let req = Request::list().order(order).take(Take::first(100));
+  let query = gate.check(req).unwrap();
+  let matcher = query.matcher().unwrap();
+  matcher
+    .page(&gate, rows)
+    .unwrap()
+    .items()
+    .iter()
+    .map(|r| r.id.clone())
+    .collect()
+}
+
+fn walk_forward<E, R>(
+  gate: &Gate<'_>,
+  base: &Request<E>,
+  rows: &[R],
+  size: u32,
+  id_of: impl Fn(&R) -> String,
+) -> Vec<String>
+where
+  E: cribble::Entity<Guarding = cribble::guard::Ready>,
+  R: cribble::Row<Of = E>,
+{
+  let mut out = Vec::new();
+  let mut cursor: Option<String> = None;
+  loop {
+    let take = match cursor.as_deref() {
+      None => Take::first(size),
+      Some(tok) => Take::first(size).after(tok),
+    };
+    let req = base.clone().take(take);
+    let query = gate.check(req).unwrap();
+    let matcher = query.matcher().unwrap();
+    let page = matcher.page(gate, rows).unwrap();
+    for item in page.items() {
+      out.push(id_of(item));
+    }
+    match page.after() {
+      More::Yes => cursor = Some(page.end().unwrap().as_str().to_owned()),
+      More::No => break,
+      More::Perhaps => panic!("forward page returned More::Perhaps for after"),
+    }
+  }
+  out
+}
+
+fn walk_backward<E, R>(
+  gate: &Gate<'_>,
+  base: &Request<E>,
+  rows: &[R],
+  size: u32,
+  id_of: impl Fn(&R) -> String,
+) -> Vec<String>
+where
+  E: cribble::Entity<Guarding = cribble::guard::Ready>,
+  R: cribble::Row<Of = E>,
+{
+  let mut chunks: Vec<Vec<String>> = Vec::new();
+  let mut cursor: Option<String> = None;
+  loop {
+    let take = match cursor.as_deref() {
+      None => Take::last(size),
+      Some(tok) => Take::last(size).before(tok),
+    };
+    let req = base.clone().take(take);
+    let query = gate.check(req).unwrap();
+    let matcher = query.matcher().unwrap();
+    let page = matcher.page(gate, rows).unwrap();
+    chunks.push(page.items().iter().map(|r| id_of(*r)).collect());
+    match page.before() {
+      More::Yes => cursor = Some(page.start().unwrap().as_str().to_owned()),
+      More::No => break,
+      More::Perhaps => panic!("backward page returned More::Perhaps for before"),
+    }
+  }
+  chunks.into_iter().rev().flatten().collect()
+}
+
+// ---- 1. Scalar comparisons
+
+#[test]
+fn scalar_integer_comparisons() {
+  let rows = [
+    Item {
+      signed: i64::MIN,
+      unsigned: 0,
+      ..Item::base(1)
+    },
+    Item {
+      signed: -1,
+      unsigned: 1,
+      ..Item::base(2)
+    },
+    Item {
+      signed: 0,
+      unsigned: 42,
+      ..Item::base(3)
+    },
+    Item {
+      signed: 1,
+      unsigned: u64::MAX - 1,
+      ..Item::base(4)
+    },
+    Item {
+      signed: i64::MAX,
+      unsigned: u64::MAX,
+      ..Item::base(5)
+    },
+  ];
+  assert_eq!(match_items(Item::SIGNED.eq(i64::MIN), &rows), [1]);
+  assert_eq!(match_items(Item::SIGNED.ne(0), &rows), [1, 2, 4, 5]);
+  assert_eq!(match_items(Item::SIGNED.lt(0), &rows), [1, 2]);
+  assert_eq!(match_items(Item::SIGNED.le(0), &rows), [1, 2, 3]);
+  assert_eq!(match_items(Item::SIGNED.gt(0), &rows), [4, 5]);
+  assert_eq!(match_items(Item::SIGNED.ge(0), &rows), [3, 4, 5]);
+  assert_eq!(
+    match_items(Item::SIGNED.is_in([i64::MIN, 0, i64::MAX]), &rows),
+    [1, 3, 5]
+  );
+  assert_eq!(
+    match_items(Item::SIGNED.not_in([i64::MIN, 0, i64::MAX]), &rows),
+    [2, 4]
+  );
+
+  assert_eq!(match_items(Item::UNSIGNED.eq(u64::MAX), &rows), [5]);
+  assert_eq!(match_items(Item::UNSIGNED.ne(0), &rows), [2, 3, 4, 5]);
+  assert_eq!(match_items(Item::UNSIGNED.lt(42), &rows), [1, 2]);
+  assert_eq!(match_items(Item::UNSIGNED.le(42), &rows), [1, 2, 3]);
+  assert_eq!(match_items(Item::UNSIGNED.gt(42), &rows), [4, 5]);
+  assert_eq!(match_items(Item::UNSIGNED.ge(u64::MAX - 1), &rows), [4, 5]);
+  assert_eq!(
+    match_items(Item::UNSIGNED.is_in([0, u64::MAX]), &rows),
+    [1, 5]
+  );
+  assert_eq!(
+    match_items(Item::UNSIGNED.not_in([0, u64::MAX]), &rows),
+    [2, 3, 4]
+  );
+}
+
+#[test]
+fn scalar_decimal_comparisons() {
+  let rows = [
+    Item {
+      amount: Dec::new(-150, 2), // -1.50
+      ..Item::base(1)
+    },
+    Item {
+      amount: Dec::new(0, 3), // 0.000
+      ..Item::base(2)
+    },
+    Item {
+      amount: Dec::new(10, 1), // 1.0
+      ..Item::base(3)
+    },
+    Item {
+      amount: Dec::new(100, 2), // 1.00
+      ..Item::base(4)
+    },
+    Item {
+      amount: Dec::new(1_000_000_000_000_000_001, 18), // 1.000000000000000001
+      ..Item::base(5)
+    },
+  ];
+  assert_eq!(match_items(Item::AMOUNT.eq(Dec::new(1, 0)), &rows), [3, 4]);
+  assert_eq!(match_items(Item::AMOUNT.eq(Dec::new(0, 0)), &rows), [2]);
+  assert_eq!(
+    match_items(Item::AMOUNT.ne(Dec::new(1, 0)), &rows),
+    [1, 2, 5]
+  );
+  assert_eq!(match_items(Item::AMOUNT.lt(Dec::new(1, 0)), &rows), [1, 2]);
+  assert_eq!(
+    match_items(Item::AMOUNT.le(Dec::new(1000, 3)), &rows),
+    [1, 2, 3, 4]
+  );
+  assert_eq!(match_items(Item::AMOUNT.gt(Dec::new(1, 0)), &rows), [5]);
+  assert_eq!(
+    match_items(Item::AMOUNT.ge(Dec::new(-15, 1)), &rows),
+    [1, 2, 3, 4, 5]
+  );
+  assert_eq!(
+    match_items(
+      Item::AMOUNT.is_in([Dec::new(-15, 1), Dec::new(1, 0)]),
+      &rows
+    ),
+    [1, 3, 4]
+  );
+  assert_eq!(
+    match_items(
+      Item::AMOUNT.not_in([Dec::new(-15, 1), Dec::new(1, 0)]),
+      &rows
+    ),
+    [2, 5]
+  );
+}
+
+#[test]
+fn scalar_float_precision_and_special_values() {
+  let rows = [
+    Item {
+      ratio: f64::NEG_INFINITY,
+      ..Item::base(1)
+    },
+    Item {
+      ratio: -0.0,
+      ..Item::base(2)
+    },
+    Item {
+      ratio: 0.0,
+      ..Item::base(3)
+    },
+    Item {
+      ratio: 100.5,
+      ..Item::base(4)
+    },
+    Item {
+      ratio: 100.500000000001,
+      ..Item::base(5)
+    },
+    Item {
+      ratio: f64::INFINITY,
+      ..Item::base(6)
+    },
+    Item {
+      ratio: f64::NAN,
+      ..Item::base(7)
+    },
+  ];
+  assert_eq!(match_items(Item::RATIO.eq(0.0), &rows), [2, 3]);
+  assert_eq!(match_items(Item::RATIO.eq(-0.0), &rows), [2, 3]);
+  assert_eq!(match_items(Item::RATIO.eq(100.5), &rows), [4]);
+  assert_eq!(match_items(Item::RATIO.eq(100.500000000001), &rows), [5]);
+  assert_eq!(match_items(Item::RATIO.eq(f64::NAN), &rows), [7]);
+  assert_eq!(
+    match_items(Item::RATIO.ne(f64::NAN), &rows),
+    [1, 2, 3, 4, 5, 6]
+  );
+  assert_eq!(match_items(Item::RATIO.gt(f64::INFINITY), &rows), [7]);
+  assert_eq!(
+    match_items(Item::RATIO.lt(f64::NAN), &rows),
+    [1, 2, 3, 4, 5, 6]
+  );
+  assert_eq!(match_items(Item::RATIO.gt(100.5), &rows), [5, 6, 7]);
+  assert_eq!(
+    match_items(Item::RATIO.is_in([0.0, 100.500000000001, f64::NAN]), &rows),
+    [2, 3, 5, 7]
+  );
+  assert_eq!(
+    match_items(Item::RATIO.not_in([0.0, f64::NAN]), &rows),
+    [1, 4, 5, 6]
+  );
+}
+
+#[test]
+fn scalar_boolean_comparisons() {
+  let rows = [
+    Item {
+      active: true,
+      ..Item::base(1)
+    },
+    Item {
+      active: false,
+      ..Item::base(2)
+    },
+    Item {
+      active: true,
+      ..Item::base(3)
+    },
+  ];
+  assert_eq!(match_items(Item::ACTIVE.eq(true), &rows), [1, 3]);
+  assert_eq!(match_items(Item::ACTIVE.eq(false), &rows), [2]);
+  assert_eq!(match_items(Item::ACTIVE.ne(true), &rows), [2]);
+  assert_eq!(match_items(Item::ACTIVE.ne(false), &rows), [1, 3]);
+  assert_eq!(match_items(Item::ACTIVE.is_in([true]), &rows), [1, 3]);
+  assert_eq!(match_items(Item::ACTIVE.not_in([false]), &rows), [1, 3]);
+}
+
+#[test]
+fn scalar_text_exact_comparisons() {
+  let rows = [
+    Item {
+      name: "$price".into(),
+      ..Item::base(1)
+    },
+    Item {
+      name: "a,b;c".into(),
+      ..Item::base(2)
+    },
+    Item {
+      name: "café".into(),
+      ..Item::base(3)
+    },
+    Item {
+      name: "Case".into(),
+      ..Item::base(4)
+    },
+    Item {
+      name: "case".into(),
+      ..Item::base(5)
+    },
+  ];
+  assert_eq!(match_items(Item::NAME.eq("$price".into()), &rows), [1]);
+  assert_eq!(match_items(Item::NAME.eq("café".into()), &rows), [3]);
+  assert_eq!(match_items(Item::NAME.eq("case".into()), &rows), [5]);
+  assert_eq!(
+    match_items(Item::NAME.ne("Case".into()), &rows),
+    [1, 2, 3, 5]
+  );
+  assert_eq!(
+    match_items(Item::NAME.is_in(["$price".into(), "a,b;c".into()]), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(Item::NAME.not_in(["$price".into(), "café".into()]), &rows),
+    [2, 4, 5]
+  );
+}
+
+#[test]
+fn scalar_bytes_comparisons() {
+  let rows = [
+    Item {
+      raw: Bytes::from(&b""[..]),
+      ..Item::base(1)
+    },
+    Item {
+      raw: Bytes::from(&b"\x00\x01"[..]),
+      ..Item::base(2)
+    },
+    Item {
+      raw: Bytes::from(&b"\x00\x02"[..]),
+      ..Item::base(3)
+    },
+    Item {
+      raw: Bytes::from(&b"\xff"[..]),
+      ..Item::base(4)
+    },
+  ];
+  let b = |s: &'static [u8]| Bytes::from(s);
+  assert_eq!(match_items(Item::RAW.eq(b(b"")), &rows), [1]);
+  assert_eq!(match_items(Item::RAW.eq(b(b"\x00\x01")), &rows), [2]);
+  assert_eq!(match_items(Item::RAW.ne(b(b"\x00\x01")), &rows), [1, 3, 4]);
+  assert_eq!(match_items(Item::RAW.lt(b(b"\x00\x02")), &rows), [1, 2]);
+  assert_eq!(match_items(Item::RAW.gt(b(b"\x00\x01")), &rows), [3, 4]);
+  assert_eq!(
+    match_items(Item::RAW.is_in([b(b""), b(b"\xff")]), &rows),
+    [1, 4]
+  );
+  assert_eq!(
+    match_items(Item::RAW.not_in([b(b""), b(b"\xff")]), &rows),
+    [2, 3]
+  );
+}
+
+#[test]
+fn scalar_timestamp_comparisons() {
+  let rows = [
+    Item {
+      at: Stamp::new(-1_000_000_000),
+      ..Item::base(1)
+    },
+    Item {
+      at: Stamp::new(0),
+      ..Item::base(2)
+    },
+    Item {
+      at: Stamp::new(1_700_000_000_000_000_000),
+      ..Item::base(3)
+    },
+    Item {
+      at: Stamp::new(1_700_000_000_000_000_001),
+      ..Item::base(4)
+    },
+  ];
+  let t3 = Stamp::new(1_700_000_000_000_000_000);
+  let t4 = Stamp::new(1_700_000_000_000_000_001);
+  assert_eq!(match_items(Item::AT.eq(t3), &rows), [3]);
+  assert_eq!(match_items(Item::AT.ne(t3), &rows), [1, 2, 4]);
+  assert_eq!(match_items(Item::AT.lt(t3), &rows), [1, 2]);
+  assert_eq!(match_items(Item::AT.le(t3), &rows), [1, 2, 3]);
+  assert_eq!(match_items(Item::AT.gt(t3), &rows), [4]);
+  assert_eq!(match_items(Item::AT.ge(t3), &rows), [3, 4]);
+  assert_eq!(
+    match_items(Item::AT.is_in([Stamp::new(-1_000_000_000), t4]), &rows),
+    [1, 4]
+  );
+  assert_eq!(
+    match_items(Item::AT.not_in([Stamp::new(0), t3]), &rows),
+    [1, 4]
+  );
+}
+
+#[test]
+fn scalar_enum_and_unstorable_variant() {
+  let rows = [
+    Item {
+      status: Status::Active,
+      ..Item::base(1)
+    },
+    Item {
+      status: Status::Paused,
+      ..Item::base(2)
+    },
+    Item {
+      status: Status::Closed,
+      ..Item::base(3)
+    },
+    Item {
+      status: Status::Other(7),
+      ..Item::base(4)
+    },
+  ];
+  assert_eq!(match_items(Item::STATUS.eq(Status::Active), &rows), [1]);
+  assert_eq!(match_items(Item::STATUS.ne(Status::Active), &rows), [2, 3]);
+  assert_eq!(
+    match_items(Item::STATUS.is_in([Status::Active, Status::Closed]), &rows),
+    [1, 3]
+  );
+  assert_eq!(
+    match_items(Item::STATUS.not_in([Status::Active]), &rows),
+    [2, 3]
+  );
+  let settings = Settings::new();
+  let err = Gate::trusted(&settings)
+    .check(Item::STATUS.eq(Status::Other(7)))
+    .unwrap_err();
+  assert!(matches!(err, Rejection::Unstorable(_)), "{err:?}");
+}
+
+#[test]
+fn scalar_range_bounds_and_reversed_range() {
+  let rows = [9, 10, 15, 20, 21].map(|v| Item {
+    signed: v,
+    ..Item::base(v)
+  });
+  assert_eq!(match_items(Item::SIGNED.in_range(10..20), &rows), [10, 15]);
+  assert_eq!(
+    match_items(!Item::SIGNED.in_range(10..20), &rows),
+    [9, 20, 21]
+  );
+  assert!(match_items(Item::SIGNED.in_range(10..10), &rows).is_empty());
+  let closed = Item::SIGNED.ge(10).and(Item::SIGNED.le(20));
+  assert_eq!(match_items(closed.clone(), &rows), [10, 15, 20]);
+  assert_eq!(match_items(!closed, &rows), [9, 21]);
+
+  let settings = Settings::new();
+  let err = Gate::trusted(&settings)
+    .check(Item::SIGNED.in_range(20..10))
+    .unwrap_err();
+  assert!(matches!(err, Rejection::ReversedRange(_)), "{err:?}");
+}
+
+#[test]
+fn scalar_in_list_with_duplicates_and_many_values() {
+  let rows: Vec<Item> = (1..=10)
+    .map(|v| Item {
+      signed: v,
+      ..Item::base(v)
+    })
+    .collect();
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let req = Request::list()
+    .filter(Item::SIGNED.is_in([5, 2, 2, 8, 5, 2, 8]))
+    .order([Item::ID.asc()])
+    .take(Take::first(20));
+  let query = gate.check(req).unwrap();
+  let matcher = query.matcher().unwrap();
+  let page = matcher.page(&gate, &rows).unwrap();
+  let ids: Vec<i64> = page.items().iter().map(|r| r.id).collect();
+  assert_eq!(ids, [2, 5, 8]);
+
+  let many: Vec<i64> = (1..=60).flat_map(|n| [n, n]).collect();
+  assert_eq!(
+    match_items(Item::SIGNED.is_in(many), &rows),
+    (1..=10).collect::<Vec<_>>()
+  );
+}
+
+#[test]
+fn unfiltered_query_returns_all_or_empty() {
+  let rows = [Item::base(1), Item::base(2), Item::base(3)];
+  assert_eq!(match_items(Filter::always(), &rows), [1, 2, 3]);
+  assert!(match_items(Filter::always(), &[]).is_empty());
+
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let query = gate
+    .check(Request::<Item>::list().take(Take::first(10)))
+    .unwrap();
+  let matcher = query.matcher().unwrap();
+  let page = matcher.page(&gate, &rows).unwrap();
+  let ids: Vec<i64> = page.items().iter().map(|r| r.id).collect();
+  assert_eq!(ids, [1, 2, 3]);
+  let empty = matcher.page(&gate, std::iter::empty::<&Item>()).unwrap();
+  assert!(empty.items().is_empty());
+}
+
+// ---- 2. Null semantics
+
+#[test]
+fn null_presence_and_complement_identities() {
+  let rows = [
+    Item {
+      opt_num: Some(1),
+      ..Item::base(1)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(2)
+    },
+    Item {
+      opt_num: Some(2),
+      ..Item::base(3)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(4)
+    },
+  ];
+  assert_eq!(match_items(Item::OPT_NUM.is_null(), &rows), [2, 4]);
+  assert_eq!(match_items(Item::OPT_NUM.is_present(), &rows), [1, 3]);
+  assert_eq!(match_items(!Item::OPT_NUM.is_null(), &rows), [1, 3]);
+  assert_eq!(
+    match_items(
+      Item::OPT_NUM.is_null().or(Item::OPT_NUM.is_present()),
+      &rows
+    ),
+    [1, 2, 3, 4]
+  );
+  assert!(
+    match_items(
+      Item::OPT_NUM.is_null().and(Item::OPT_NUM.is_present()),
+      &rows
+    )
+    .is_empty()
+  );
+}
+
+#[test]
+fn null_excluded_by_negated_eq_and_not_in_included_by_differs_from() {
+  let rows = [
+    Item {
+      opt_num: Some(1),
+      ..Item::base(1)
+    },
+    Item {
+      opt_num: Some(2),
+      ..Item::base(2)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(3)
+    },
+  ];
+  assert_eq!(match_items(Item::OPT_NUM.ne(1), &rows), [2]);
+  assert_eq!(match_items(!Item::OPT_NUM.eq(1), &rows), [2]);
+  assert_eq!(match_items(Item::OPT_NUM.not_in([1]), &rows), [2]);
+  assert_eq!(match_items(!Item::OPT_NUM.is_in([1]), &rows), [2]);
+  assert_eq!(match_items(Item::OPT_NUM.differs_from(1), &rows), [2, 3]);
+}
+
+#[test]
+fn null_fails_equality_in_and_ordered_ranges_and_negations() {
+  let rows = [
+    Item {
+      opt_num: Some(5),
+      ..Item::base(1)
+    },
+    Item {
+      opt_num: Some(15),
+      ..Item::base(2)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(3)
+    },
+  ];
+  for filter in [
+    Item::OPT_NUM.eq(5),
+    Item::OPT_NUM.is_in([5, 15]),
+    Item::OPT_NUM.lt(10),
+    Item::OPT_NUM.le(10),
+    Item::OPT_NUM.gt(10),
+    Item::OPT_NUM.ge(10),
+    Item::OPT_NUM.in_range(0..20),
+    !Item::OPT_NUM.lt(10),
+    !Item::OPT_NUM.le(10),
+    !Item::OPT_NUM.gt(10),
+    !Item::OPT_NUM.ge(10),
+    !Item::OPT_NUM.in_range(0..20),
+  ] {
+    assert!(!match_items(filter, &rows).contains(&3));
+  }
+}
+
+#[test]
+fn null_fails_text_predicates_and_negations() {
+  let rows = [
+    Item {
+      opt_text: Some("alpha".into()),
+      ..Item::base(1)
+    },
+    Item {
+      opt_text: Some("beta".into()),
+      ..Item::base(2)
+    },
+    Item {
+      opt_text: None,
+      ..Item::base(3)
+    },
+  ];
+  for filter in [
+    Item::OPT_TEXT.starts_with("a"),
+    !Item::OPT_TEXT.starts_with("a"),
+    Item::OPT_TEXT.ends_with("a"),
+    !Item::OPT_TEXT.ends_with("a"),
+    Item::OPT_TEXT.contains("ph"),
+    !Item::OPT_TEXT.contains("ph"),
+    Item::OPT_TEXT.ascii_ci().starts_with("A"),
+    !Item::OPT_TEXT.ascii_ci().starts_with("A"),
+    Item::OPT_TEXT.ascii_ci().contains("PH"),
+    !Item::OPT_TEXT.ascii_ci().contains("PH"),
+  ] {
+    assert!(!match_items(filter, &rows).contains(&3));
+  }
+}
+
+#[test]
+fn null_three_valued_boolean_combinations() {
+  let rows = [
+    Item {
+      opt_num: Some(5),
+      ..Item::base(1)
+    },
+    Item {
+      opt_num: Some(15),
+      ..Item::base(2)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(3)
+    },
+  ];
+  // !(Unknown AND false) = !false = true
+  let not_lt_and_present = !(Item::OPT_NUM.lt(10).and(Item::OPT_NUM.is_present()));
+  assert_eq!(match_items(not_lt_and_present, &rows), [2, 3]);
+  // !(Unknown OR false) = !Unknown = Unknown -> false
+  let not_lt_or_present = !(Item::OPT_NUM.lt(10).or(Item::OPT_NUM.is_present()));
+  assert!(match_items(not_lt_or_present, &rows).is_empty());
+  // is_null OR (is_present AND x < 10)
+  let null_or_lt = Item::OPT_NUM
+    .is_null()
+    .or(Item::OPT_NUM.is_present().and(Item::OPT_NUM.lt(10)));
+  assert_eq!(match_items(null_or_lt, &rows), [1, 3]);
+}
+
+// ---- 3. Empty lists and filters
+
+#[test]
+fn empty_in_and_not_in_lists() {
+  let rows = [
+    Item {
+      opt_num: Some(1),
+      ..Item::base(1)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(2)
+    },
+  ];
+  assert!(match_items(Item::OPT_NUM.is_in([]), &rows).is_empty());
+  assert_eq!(match_items(Item::OPT_NUM.not_in([]), &rows), [1, 2]);
+  assert_eq!(match_items(!Item::OPT_NUM.is_in([]), &rows), [1, 2]);
+}
+
+#[test]
+fn empty_all_and_any_boolean_identities() {
+  let rows = [Item::base(1), Item::base(2)];
+  assert_eq!(match_items(Filter::all([]), &rows), [1, 2]);
+  assert!(match_items(Filter::any([]), &rows).is_empty());
+  assert_eq!(
+    match_items(Filter::all([]).or(Filter::any([])), &rows),
+    [1, 2]
+  );
+  assert!(match_items(Filter::all([]).and(Filter::any([])), &rows).is_empty());
+  assert_eq!(
+    match_items(!((!Filter::all([])).and(!Filter::any([]))), &rows),
+    [1, 2]
+  );
+}
+
+#[test]
+fn negated_empty_filter_and_absent_not() {
+  let rows = [Item::base(1), Item::base(2)];
+  assert!(match_items(!Filter::always(), &rows).is_empty());
+
+  let not_empty = ItemFilter {
+    not: Presence::Value(Box::default()),
+    ..ItemFilter::default()
+  };
+  assert!(match_client_items(&not_empty, &rows).is_empty());
+
+  let absent_not = ItemFilter::default();
+  assert_eq!(match_client_items(&absent_not, &rows), [1, 2]);
+}
+
+#[test]
+fn empty_subfilter_in_and_or_and_absent_entries() {
+  let rows = [
+    Item {
+      signed: 1,
+      ..Item::base(1)
+    },
+    Item {
+      signed: 2,
+      ..Item::base(2)
+    },
+  ];
+  assert_eq!(
+    match_items(Item::SIGNED.eq(1).and(Filter::always()), &rows),
+    [1]
+  );
+  assert_eq!(
+    match_items(Item::SIGNED.eq(1).or(Filter::always()), &rows),
+    [1, 2]
+  );
+
+  let eq1 = ItemFilter {
+    signed: Presence::Value(Ordered::default().with_eq(1)),
+    ..ItemFilter::default()
+  };
+  // Present empty sub-filter inside `or` matches every row.
+  let or_with_empty = ItemFilter {
+    or: Presence::Value(vec![
+      Presence::Value(eq1.clone()),
+      Presence::Value(ItemFilter::default()),
+    ]),
+    ..ItemFilter::default()
+  };
+  assert_eq!(match_client_items(&or_with_empty, &rows), [1, 2]);
+
+  // Absent entry inside `or` is skipped, leaving only the active branch.
+  let or_with_absent = ItemFilter {
+    or: Presence::Value(vec![Presence::Value(eq1), Presence::Absent]),
+    ..ItemFilter::default()
+  };
+  assert_eq!(match_client_items(&or_with_absent, &rows), [1]);
+}
+
+#[test]
+fn empty_collection_operator_operands() {
+  let rows = [
+    Item {
+      tags: vec![],
+      ..Item::base(1)
+    },
+    Item {
+      tags: vec!["a".into()],
+      ..Item::base(2)
+    },
+    Item {
+      tags: vec!["a".into(), "b".into()],
+      ..Item::base(3)
+    },
+  ];
+  assert_eq!(match_items(Item::TAGS.has_all([]), &rows), [1, 2, 3]);
+  assert!(match_items(!Item::TAGS.has_all([]), &rows).is_empty());
+  assert!(match_items(Item::TAGS.has_any([]), &rows).is_empty());
+  assert_eq!(match_items(Item::TAGS.within_set([]), &rows), [1]);
+  assert_eq!(match_items(Item::TAGS.is_empty(), &rows), [1]);
+}
+
+#[test]
+fn empty_inner_filter_under_collection_and_relation_quantifiers() {
+  let items = [
+    Item {
+      tags: vec![],
+      ..Item::base(1)
+    },
+    Item {
+      tags: vec!["x".into()],
+      ..Item::base(2)
+    },
+  ];
+  assert_eq!(match_items(Item::TAGS.any(Filter::always()), &items), [2]);
+  assert_eq!(match_items(Item::TAGS.none(Filter::always()), &items), [1]);
+  assert_eq!(
+    match_items(Item::TAGS.all(Filter::always()), &items),
+    [1, 2]
+  );
+
+  let viewer = Viewer { tenant: 1 };
+  let teams = [
+    Team {
+      id: 1,
+      tenant: 1,
+      name: "has-member".into(),
+      org_id: None,
+    },
+    Team {
+      id: 2,
+      tenant: 1,
+      name: "empty".into(),
+      org_id: None,
+    },
+  ];
+  let members = [
+    Member {
+      team_id: Some(1),
+      ..Member::new(10, 1, "m1")
+    },
+    Member {
+      team_id: None,
+      ..Member::new(11, 1, "m2")
+    },
+  ];
+  let loaded = Loaded::new().with(&teams).with(&members);
+  let settings = Settings::new();
+  let team_ids = |f: Filter<Team>| -> Vec<i64> {
+    let q = Gate::trusted(&settings)
+      .check(f)
+      .unwrap()
+      .guard(&viewer)
+      .unwrap();
+    let m = q.matcher_with(&loaded).unwrap();
+    teams
+      .iter()
+      .filter(|t| m.matches(*t))
+      .map(|t| t.id)
+      .collect()
+  };
+  assert_eq!(team_ids(Team::MEMBERS.any(Filter::always())), [1]);
+  assert_eq!(team_ids(Team::MEMBERS.none(Filter::always())), [2]);
+  assert_eq!(team_ids(Team::MEMBERS.all(Filter::always())), [1, 2]);
+
+  let q = Gate::trusted(&settings)
+    .check(Member::TEAM.is(Filter::always()))
+    .unwrap()
+    .guard(&viewer)
+    .unwrap();
+  let m = q.matcher_with(&loaded).unwrap();
+  let got: Vec<i64> = members
+    .iter()
+    .filter(|r| m.matches(*r))
+    .map(|r| r.id)
+    .collect();
+  assert_eq!(got, [10]);
+}
+
