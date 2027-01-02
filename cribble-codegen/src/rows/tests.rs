@@ -47,7 +47,7 @@ fn an_entity_says_its_guard_and_its_key() {
 fn an_error_points_at_the_word_that_is_wrong() {
   points! {
     entity("#[cribble(ops = equal)]", "") => "ops",
-      "`ops` stands on a scalar or a composite; on an entity stand `allocator`, `backref`, `closed`, `crate`, `fields`, `filter`, `guarded`, `join`, `key`, `name`, `ref`, `revision`, `unguarded`, `unique`, `was`";
+      "`ops` stands on a scalar or a composite; on an entity stand `allocator`, `backref`, `closed`, `crate`, `fields`, `filter`, `guarded`, `join`, `key`, `name`, `order`, `ref`, `revision`, `unguarded`, `unique`, `was`";
     composite("#[cribble(key(amount))]", "") => "key",
       "`key` stands on an entity or its member; on a composite stand `allocator`, `closed`, `context`, `crate`, `fields`, `filter`, `join`, `name`, `ops`, `range`, `ref`, `was`";
     composite("", "#[cribble(unique)] code: i64") => "unique",
@@ -657,5 +657,24 @@ fn filter_word_writes_filterable_for_every_memory() {
       .1
       .contains("`filter` stands on an entity or a composite"),
     "{scalar_err:?}"
+  );
+
+  let with_order =
+    entity_of("#[cribble(unguarded, order = IssueOrder)] struct Issue { #[cribble(key)] id: i64 }")
+      .to_string();
+  assert!(
+    with_order.contains("impl :: cribble :: Sortable for Issue { type Order = IssueOrder ; }"),
+    "{with_order}"
+  );
+
+  let composite_err = testing::told(
+    derive_composite,
+    "#[cribble(order = PlaceOrder)] struct Place { city: String }",
+  );
+  assert_eq!(composite_err.len(), 1);
+  assert_eq!(composite_err[0].0, "order");
+  assert!(
+    composite_err[0].1.contains("`order` stands on an entity"),
+    "{composite_err:?}"
   );
 }

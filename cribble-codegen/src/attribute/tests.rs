@@ -1,5 +1,5 @@
 use super::*;
-use crate::{filter, rows, scalar};
+use crate::{filter, order, rows, scalar};
 use std::collections::BTreeSet;
 
 #[test]
@@ -10,6 +10,7 @@ fn every_word_is_known_and_stands_somewhere() {
       .iter()
       .chain(rows::PLACES)
       .chain(filter::PLACES)
+      .chain(order::PLACES)
   };
   for place in places() {
     assert!(place.words.is_sorted_by(|a, b| a < b), "{}", place.on);

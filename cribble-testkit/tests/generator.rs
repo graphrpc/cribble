@@ -2,11 +2,12 @@
 //! read like any other, and `generated.rs` uses them.
 //! `CRIBBLE_BLESS=1 cargo test -p cribble-testkit --test generator` writes them anew.
 
-use cribble_codegen::{filter_input, members, scalar_enum, scalar_newtype};
+use cribble_codegen::{filter_input, members, order_input, scalar_enum, scalar_newtype};
 use cribble_model::{
-  Access, AllocatorParam, AskedAs, BackTie, CatchAll, EnumModel, EnumValue, Flag, Guarding,
-  JoinTie, Member, MethodsAccess, Model, NewtypeModel, NullPlace, Ops, Options, Pair, Place,
-  PolicyWord, ReferenceTie, ReferencesTie, Relation, Shape, Store, Tie, Words, filter_model,
+  Access, AllocatorParam, AskedAs, BackTie, CatchAll, CompositeShape, EnumModel, EnumValue, Flag,
+  Guarding, JoinTie, Member, MethodsAccess, Model, NewtypeModel, NullPlace, Ops, Options, Pair,
+  Place, PolicyWord, ReferenceTie, ReferencesTie, Relation, Shape, Store, Tie, Words, filter_model,
+  order_model,
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::{env, fs, path::Path};
@@ -115,6 +116,152 @@ fn rows() -> TokenStream {
   let all = [project, issue, stay, note];
   let all = all.iter().map(|m| members(m, &options).unwrap());
   all.map(TokenStream::from).collect()
+}
+
+fn orders() -> TokenStream {
+  let options = Options::new();
+  let mut out = Vec::new();
+
+  // Issue from `rows()` (`crate::rows` with `Place::Beside` -> bare `IssueFields` / `ProjectFields` / `StayFields`).
+  let of = "crate::rows";
+  let project = Model::entity("Project", of, &["id"], Guarding::Unguarded)
+    .with_member(Member::new("id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))))
+    .with_member(
+      Member::new("name", "::std::string::String")
+        .with_asked(AskedAs::new("String", Shape::One(Ops::Textual))),
+    );
+  let stay = Model::composite("Stay", of, Ops::Ordered)
+    .with_member(
+      Member::new("start", "i64")
+        .with_access(Access::Methods(MethodsAccess::new("start")))
+        .with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+    )
+    .with_member(
+      Member::new("end", "i64")
+        .with_access(Access::Methods(MethodsAccess::new("end")))
+        .with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+    )
+    .with_range("start", "end");
+  let issue = Model::entity("Issue", of, &["project_id", "no"], Guarding::Guarded)
+    .with_members(vec![
+      Member::new("project_id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+      Member::new("no", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+      Member::new("parent_no", "::core::option::Option<i64>")
+        .with_asked(AskedAs::or_null("Int", Shape::One(Ops::Ordered))),
+      Member::new("stay", "crate::rows::Stay").with_asked(AskedAs::new(
+        "Stay",
+        Shape::Composite(CompositeShape::new("Stay")),
+      )),
+    ])
+    .with_relations(vec![
+      Relation::new(
+        "project",
+        "Project",
+        "crate::rows::Project",
+        Tie::Reference(ReferenceTie::new(vec!["project_id".into()])),
+      )
+      .with_asked(true),
+      Relation::new(
+        "parent",
+        "Issue",
+        "crate::rows::Issue",
+        Tie::Reference(ReferenceTie::new(vec![
+          "project_id".into(),
+          "parent_no".into(),
+        ])),
+      )
+      .with_asked(true),
+    ])
+    .with_sort_path(vec!["project".into(), "name".into()])
+    .with_sort_path(vec!["stay".into(), "end".into()]);
+  let issue_order = order_model(&issue, &options, [&project, &stay])
+    .unwrap()
+    .unwrap();
+  out.push(TokenStream::from(
+    order_input(&issue_order, &options).unwrap(),
+  ));
+
+  // Three-step order paths: relation+relation, relation+composite, composite+relation.
+  let deep = "crate::deep_rows";
+  let owner = Model::entity("Owner", deep, &["id"], Guarding::Unguarded)
+    .with_member(Member::new("id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))))
+    .with_member(
+      Member::new("name", "::std::string::String")
+        .with_max(80)
+        .with_asked(AskedAs::new("String", Shape::One(Ops::Textual))),
+    );
+  let place = Model::composite("Place", deep, Ops::Opaque)
+    .with_member(
+      Member::new("city", "::std::string::String")
+        .with_max(80)
+        .with_asked(AskedAs::new("String", Shape::One(Ops::Textual))),
+    )
+    .with_member(
+      Member::new("owner_id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+    )
+    .with_relation(
+      Relation::new(
+        "owner",
+        "Owner",
+        "crate::deep_rows::Owner",
+        Tie::Reference(ReferenceTie::new(vec!["owner_id".into()])),
+      )
+      .with_asked(true),
+    );
+  let team = Model::entity("Team", deep, &["id"], Guarding::Unguarded)
+    .with_member(Member::new("id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))))
+    .with_member(
+      Member::new("owner_id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+    )
+    .with_member(
+      Member::new("place", "crate::deep_rows::Place").with_asked(AskedAs::new(
+        "Place",
+        Shape::Composite(CompositeShape::new("Place")),
+      )),
+    )
+    .with_relation(
+      Relation::new(
+        "owner",
+        "Owner",
+        "crate::deep_rows::Owner",
+        Tie::Reference(ReferenceTie::new(vec!["owner_id".into()])),
+      )
+      .with_asked(true),
+    );
+  let task = Model::entity("Task", deep, &["id"], Guarding::Unguarded)
+    .with_member(Member::new("id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))))
+    .with_member(
+      Member::new("team_id", "i64").with_asked(AskedAs::new("Int", Shape::One(Ops::Ordered))),
+    )
+    .with_member(
+      Member::new("place", "crate::deep_rows::Place").with_asked(AskedAs::new(
+        "Place",
+        Shape::Composite(CompositeShape::new("Place")),
+      )),
+    )
+    .with_relation(
+      Relation::new(
+        "team",
+        "Team",
+        "crate::deep_rows::Team",
+        Tie::Reference(ReferenceTie::new(vec!["team_id".into()])),
+      )
+      .with_asked(true),
+    )
+    .with_sort_path(vec!["team".into(), "owner".into(), "name".into()])
+    .with_sort_path(vec!["team".into(), "place".into(), "city".into()])
+    .with_sort_path(vec!["place".into(), "owner".into(), "name".into()]);
+  for m in [&owner, &place, &team, &task] {
+    out.push(TokenStream::from(members(m, &options).unwrap()));
+  }
+  let task_order = order_model(&task, &options, [&owner, &place, &team])
+    .unwrap()
+    .unwrap();
+  out.push(TokenStream::from(
+    order_input(&task_order, &options).unwrap(),
+  ));
+
+  out.into_iter().collect()
 }
 
 fn filters() -> TokenStream {
@@ -248,6 +395,7 @@ fn the_file_is_what_the_models_give() {
     ("scalars.rs", scalars()),
     ("rows.rs", rows()),
     ("filters.rs", filters()),
+    ("orders.rs", orders()),
     ("setters.rs", setters()),
   ] {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
