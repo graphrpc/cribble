@@ -23,6 +23,8 @@ mod model;
 mod names;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod newtype;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod order;
 mod words;
 
 pub use facts::{Input, InputEnum, InputField, Of, SharedOf, WORDS, inputs};
@@ -45,10 +47,11 @@ pub use {
   model::{
     Access, AllocatorParam, AskedAs, BackTie, CatchAll, CompositeShape, Definition, EnumModel,
     EnumValue, Guarding, JoinTie, ManyShape, Member, MethodsAccess, Model, Pair, ReferenceTie,
-    ReferencesTie, Relation, Shape, Tie, Words,
+    ReferencesTie, Relation, Shape, SortBy, Tie, Words,
   },
   names::{
     Names, Options, Pick, SharedPick, constant, key_type, names, pick, pick_relation, snake,
   },
   newtype::{Flag, NewtypeModel},
+  order::{OrderField, OrderModel, OrderStep, OrderVariant, order_model},
 };

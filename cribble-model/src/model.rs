@@ -341,6 +341,23 @@ pub enum Guarding {
   Inside(String),
 }
 
+/// A path through composites or references that a client may sort by.
+#[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(new, skip(push, extend, insert, remove, pop, retain, truncate, take))]
+pub struct SortBy {
+  /// The steps of the path, neutral names in order.
+  steps: Vec<String>,
+  /// The neutral name of the variant, where it is not the steps joined by `_`.
+  #[view(default, option, with(into), skip(ref, ref_mut))]
+  name: Option<String>,
+  /// Whether the largest value comes first when the client is silent.
+  #[view(default, with, get(rename = is_descending))]
+  desc: bool,
+  /// Where nulls sort when the client is silent.
+  #[view(default, option, with, skip(ref, ref_mut))]
+  nulls: Option<NullPlace>,
+}
+
 /// An entity or a composite, whole.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
 #[view(skip(push, extend, insert, remove, pop, retain, truncate, take))]
@@ -385,8 +402,8 @@ pub struct Model {
   #[view(with, vec(item = skipped_field))]
   skipped: Vec<String>,
   /// Paths through references that a client may sort by.
-  #[view(with, vec(item = sort_path))]
-  sort_by: Vec<Vec<String>>,
+  #[view(with, vec(item = sort_by_path))]
+  sort_by: Vec<SortBy>,
 }
 
 impl Model {
@@ -437,6 +454,13 @@ impl Model {
     )
   }
 
+  /// Adds a path that a client may sort by, from its steps alone.
+  #[must_use]
+  pub fn with_sort_path(mut self, steps: Vec<String>) -> Self {
+    self.sort_by.push(SortBy::new(steps));
+    self
+  }
+
   /// Names the start and the end of a range.
   #[must_use]
   pub fn with_range(mut self, start: impl Into<String>, end: impl Into<String>) -> Self {
@@ -454,6 +478,12 @@ impl Model {
 
   /// What can be told without the Rust type. The compiler tells the rest, on the emitted items.
   pub fn check(&self) -> Result<(), ModelError> {
+    self.check_parts(true)
+  }
+
+  /// Like [`check`](Self::check), optionally leaving `sort_by` step validation to `order_model`
+  /// so it can report the exact failing step.
+  pub(crate) fn check_parts(&self, check_sort_by: bool) -> Result<(), ModelError> {
     let definition = || self.definition.name.clone();
     let members: BTreeMap<&str, &Member> =
       self.members.iter().map(|m| (m.name.as_str(), m)).collect();
@@ -542,7 +572,12 @@ impl Model {
       .map(|r| &r.to)
       .chain(asked().map(|a| &a.said))
       .chain(asked().filter_map(|a| composite(&a.shape)))
-      .chain(self.sort_by.iter().flatten());
+      .chain(
+        self
+          .sort_by
+          .iter()
+          .flat_map(|p| p.steps.iter().chain(&p.name)),
+      );
     if let Some(name) = own()
       .chain(names())
       .chain(earlier())
@@ -663,15 +698,20 @@ impl Model {
       }
       mine.into_iter().try_for_each(member)?;
     }
-    for p in &self.sort_by {
-      let starts = p.first().is_some_and(|s| {
-        known(s).is_some() || self.relations.iter().any(|r| r.name == *s && !r.many())
-      });
-      if !starts || !(2..=MAX_STEPS).contains(&p.len()) {
-        return Err(ModelError::SortPath(SortPathError::new(
-          definition(),
-          p.join("."),
-        )));
+    if check_sort_by {
+      for p in &self.sort_by {
+        let steps = &p.steps;
+        let starts = steps.first().is_some_and(|s| {
+          known(s).is_some() || self.relations.iter().any(|r| r.name == *s && !r.many())
+        });
+        if !starts || !(2..=MAX_STEPS).contains(&steps.len()) {
+          return Err(ModelError::SortPath(SortPathError::new(
+            definition(),
+            steps.join("."),
+            None,
+            "such a path has 2 to 8 steps, and starts at a composite or at a relation to one",
+          )));
+        }
       }
     }
     Ok(())
