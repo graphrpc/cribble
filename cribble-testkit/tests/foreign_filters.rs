@@ -2643,3 +2643,786 @@ fn logical_deep_and_wide_trees_respect_limits() {
   );
 }
 
+// ---- 8. Orders and nulls placement
+
+#[test]
+fn order_single_key_asc_and_desc_across_scalar_types() {
+  let rows = [
+    Item {
+      active: true,
+      signed: 10,
+      amount: Dec::new(200, 2), // 2.00
+      ratio: f64::NAN,
+      name: "charlie".into(),
+      raw: Bytes::from(&b"\x02"[..]),
+      at: Stamp::new(300),
+      ..Item::base(1)
+    },
+    Item {
+      active: false,
+      signed: -5,
+      amount: Dec::new(5, 1), // 0.5
+      ratio: -0.0,
+      name: "alpha".into(),
+      raw: Bytes::from(&b"\x00"[..]),
+      at: Stamp::new(-100),
+      ..Item::base(2)
+    },
+    Item {
+      active: true,
+      signed: 0,
+      amount: Dec::new(150, 2), // 1.50
+      ratio: 1.0,
+      name: "bravo".into(),
+      raw: Bytes::from(&b"\x01"[..]),
+      at: Stamp::new(50),
+      ..Item::base(3)
+    },
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let ordered = |key: SortKey<Item>| -> Vec<i64> {
+    let req = Request::list().order([key]).take(Take::first(10));
+    let q = gate.check(req).unwrap();
+    let m = q.matcher().unwrap();
+    m.page(&gate, &rows)
+      .unwrap()
+      .items()
+      .iter()
+      .map(|r| r.id)
+      .collect()
+  };
+  assert_eq!(ordered(Item::ACTIVE.asc()), [2, 1, 3]);
+  assert_eq!(ordered(Item::ACTIVE.desc()), [3, 1, 2]);
+  assert_eq!(ordered(Item::SIGNED.asc()), [2, 3, 1]);
+  assert_eq!(ordered(Item::SIGNED.desc()), [1, 3, 2]);
+  assert_eq!(ordered(Item::AMOUNT.asc()), [2, 3, 1]);
+  assert_eq!(ordered(Item::AMOUNT.desc()), [1, 3, 2]);
+  assert_eq!(ordered(Item::RATIO.asc()), [2, 3, 1]);
+  assert_eq!(ordered(Item::RATIO.desc()), [1, 3, 2]);
+  assert_eq!(ordered(Item::NAME.asc()), [2, 3, 1]);
+  assert_eq!(ordered(Item::NAME.desc()), [1, 3, 2]);
+  assert_eq!(ordered(Item::RAW.asc()), [2, 3, 1]);
+  assert_eq!(ordered(Item::RAW.desc()), [1, 3, 2]);
+  assert_eq!(ordered(Item::AT.asc()), [2, 3, 1]);
+  assert_eq!(ordered(Item::AT.desc()), [1, 3, 2]);
+}
+
+#[test]
+fn order_multi_key_priority_and_mixed_directions() {
+  let rows = [
+    SortRow {
+      k2: "a".into(),
+      k3: 2,
+      ..SortRow::new("r1", 1)
+    },
+    SortRow {
+      k2: "b".into(),
+      k3: 1,
+      ..SortRow::new("r2", 1)
+    },
+    SortRow {
+      k2: "b".into(),
+      k3: 2,
+      ..SortRow::new("r3", 1)
+    },
+    SortRow {
+      k2: "a".into(),
+      k3: 1,
+      ..SortRow::new("r4", 2)
+    },
+  ];
+  assert_eq!(
+    sort_ids(
+      [SortRow::K1.asc(), SortRow::K2.desc(), SortRow::K3.asc()],
+      &rows
+    ),
+    ["r2", "r3", "r1", "r4"]
+  );
+}
+
+#[test]
+fn order_single_nullable_key_nulls_first_and_last() {
+  let rows = [
+    SortRow {
+      n1: Some(2),
+      ..SortRow::new("a", 0)
+    },
+    SortRow {
+      n1: None,
+      ..SortRow::new("b", 0)
+    },
+    SortRow {
+      n1: Some(1),
+      ..SortRow::new("c", 0)
+    },
+    SortRow {
+      n1: None,
+      ..SortRow::new("d", 0)
+    },
+  ];
+  assert_eq!(
+    sort_ids([SortRow::N1.asc().nulls_first()], &rows),
+    ["b", "d", "c", "a"]
+  );
+  assert_eq!(
+    sort_ids([SortRow::N1.asc().nulls_last()], &rows),
+    ["c", "a", "b", "d"]
+  );
+  assert_eq!(
+    sort_ids([SortRow::N1.desc().nulls_first()], &rows),
+    ["d", "b", "a", "c"]
+  );
+  assert_eq!(
+    sort_ids([SortRow::N1.desc().nulls_last()], &rows),
+    ["a", "c", "d", "b"]
+  );
+}
+
+#[test]
+fn order_two_nullable_keys_all_direction_and_null_combinations() {
+  let rows = [
+    SortRow {
+      n1: None,
+      n2: None,
+      ..SortRow::new("r1", 0)
+    },
+    SortRow {
+      n1: None,
+      n2: Some("a".into()),
+      ..SortRow::new("r2", 0)
+    },
+    SortRow {
+      n1: None,
+      n2: Some("b".into()),
+      ..SortRow::new("r3", 0)
+    },
+    SortRow {
+      n1: Some(1),
+      n2: None,
+      ..SortRow::new("r4", 0)
+    },
+    SortRow {
+      n1: Some(1),
+      n2: Some("a".into()),
+      ..SortRow::new("r5", 0)
+    },
+    SortRow {
+      n1: Some(2),
+      n2: None,
+      ..SortRow::new("r6", 0)
+    },
+    SortRow {
+      n1: Some(2),
+      n2: Some("b".into()),
+      ..SortRow::new("r7", 0)
+    },
+  ];
+  fn cmp_opt<T: Ord>(
+    a: &Option<T>,
+    b: &Option<T>,
+    desc: bool,
+    nulls_first: bool,
+  ) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+      (None, None) => Ordering::Equal,
+      (None, Some(_)) => {
+        if nulls_first {
+          Ordering::Less
+        } else {
+          Ordering::Greater
+        }
+      }
+      (Some(_), None) => {
+        if nulls_first {
+          Ordering::Greater
+        } else {
+          Ordering::Less
+        }
+      }
+      (Some(x), Some(y)) => {
+        if desc {
+          y.cmp(x)
+        } else {
+          x.cmp(y)
+        }
+      }
+    }
+  }
+  for d1 in [false, true] {
+    for f1 in [false, true] {
+      for d2 in [false, true] {
+        for f2 in [false, true] {
+          let k1 = if d1 {
+            SortRow::N1.desc()
+          } else {
+            SortRow::N1.asc()
+          };
+          let k1 = if f1 {
+            k1.nulls_first()
+          } else {
+            k1.nulls_last()
+          };
+          let k2 = if d2 {
+            SortRow::N2.desc()
+          } else {
+            SortRow::N2.asc()
+          };
+          let k2 = if f2 {
+            k2.nulls_first()
+          } else {
+            k2.nulls_last()
+          };
+          let got = sort_ids([k1, k2], &rows);
+          let mut expected: Vec<&SortRow> = rows.iter().collect();
+          expected.sort_by(|a, b| {
+            cmp_opt(&a.n1, &b.n1, d1, f1)
+              .then_with(|| cmp_opt(&a.n2, &b.n2, d2, f2))
+              .then_with(|| if d2 { b.id.cmp(&a.id) } else { a.id.cmp(&b.id) })
+          });
+          let expected_ids: Vec<String> = expected.into_iter().map(|r| r.id.clone()).collect();
+          assert_eq!(got, expected_ids, "d1={d1} f1={f1} d2={d2} f2={f2}");
+        }
+      }
+    }
+  }
+}
+
+#[test]
+fn order_automatic_key_tie_breaking_and_redundant_keys() {
+  let rows = [
+    SortRow {
+      k2: "z".into(),
+      ..SortRow::new("id-b", 1)
+    },
+    SortRow {
+      k2: "a".into(),
+      ..SortRow::new("id-a", 1)
+    },
+    SortRow {
+      k2: "m".into(),
+      ..SortRow::new("id-c", 1)
+    },
+  ];
+  // Entity key follows the direction of the last kept sort key.
+  assert_eq!(
+    sort_ids([SortRow::K1.asc()], &rows),
+    ["id-a", "id-b", "id-c"]
+  );
+  assert_eq!(
+    sort_ids([SortRow::K1.desc()], &rows),
+    ["id-c", "id-b", "id-a"]
+  );
+  // Duplicate sort key is ignored (keeps the first direction).
+  assert_eq!(
+    sort_ids([SortRow::K1.asc(), SortRow::K1.desc()], &rows),
+    ["id-a", "id-b", "id-c"]
+  );
+  // Keys trailing a complete primary key are ignored.
+  assert_eq!(
+    sort_ids([SortRow::ID.asc(), SortRow::K2.desc()], &rows),
+    ["id-a", "id-b", "id-c"]
+  );
+}
+
+#[test]
+fn order_by_composite_and_nested_composite_members() {
+  let rows = [
+    SortRow {
+      addr: Some(Address {
+        city: "Rome".into(),
+        zip: None,
+        detail: Some(Detail {
+          code: "IT".into(),
+          weight: Some(20),
+        }),
+      }),
+      ..SortRow::new("r1", 0)
+    },
+    SortRow {
+      addr: Some(Address {
+        city: "Berlin".into(),
+        zip: None,
+        detail: Some(Detail {
+          code: "DE".into(),
+          weight: Some(10),
+        }),
+      }),
+      ..SortRow::new("r2", 0)
+    },
+    SortRow {
+      addr: Some(Address {
+        city: "Athens".into(),
+        zip: None,
+        detail: None,
+      }),
+      ..SortRow::new("r3", 0)
+    },
+    SortRow {
+      addr: None,
+      ..SortRow::new("r4", 0)
+    },
+  ];
+  assert_eq!(
+    sort_ids(
+      [SortRow::ADDR.then(Address::CITY).asc().nulls_last()],
+      &rows
+    ),
+    ["r3", "r2", "r1", "r4"]
+  );
+  assert_eq!(
+    sort_ids(
+      [SortRow::ADDR
+        .then(Address::DETAIL)
+        .then(Detail::WEIGHT)
+        .desc()
+        .nulls_first()],
+      &rows
+    ),
+    ["r4", "r3", "r1", "r2"]
+  );
+}
+
+#[test]
+fn order_empty_falls_back_to_entity_key_asc() {
+  let rows = [
+    SortRow::new("id-3", 9),
+    SortRow::new("id-1", 2),
+    SortRow::new("id-2", 5),
+  ];
+  assert_eq!(sort_ids([], &rows), ["id-1", "id-2", "id-3"]);
+}
+
+#[test]
+fn order_combined_with_relation_filter_no_duplicates() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  let loaded = Loaded::new()
+    .with(&orgs)
+    .with(&teams)
+    .with(&groups)
+    .with(&members);
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  // Member 1 belongs to BOTH groups 100 and 101; relation filter must return member 1 once.
+  let req = Request::list()
+    .filter(Member::GROUPS.any(Group::LABEL.is_in(["rust".into(), "sql".into()])))
+    .order([Member::NAME.desc()])
+    .take(Take::first(10));
+  let q = gate
+    .check(req)
+    .unwrap()
+    .guard(&Viewer { tenant: 1 })
+    .unwrap();
+  let matcher = q.matcher_with(&loaded).unwrap();
+  let page = matcher.page(&gate, &members).unwrap();
+  let names: Vec<&str> = page.items().iter().map(|m| m.name.as_str()).collect();
+  assert_eq!(names, ["erin", "bob", "alice"]);
+}
+
+// ---- 9. Cursors and pagination
+
+#[test]
+fn page_first_and_last_without_cursor_and_more_flags() {
+  let rows = [
+    SortRow::new("e", 5),
+    SortRow::new("b", 2),
+    SortRow::new("d", 4),
+    SortRow::new("a", 1),
+    SortRow::new("c", 3),
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let base = Request::<SortRow>::list().order([SortRow::K1.asc()]);
+
+  let p1 = gate
+    .check(base.clone().take(Take::first(2)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert_eq!(
+    p1.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+    ["a", "b"]
+  );
+  assert_eq!((p1.before(), p1.after()), (More::No, More::Yes));
+
+  // Take::last(2) preserves the order's own direction (["d", "e"], NOT ["e", "d"]).
+  let p_last = gate
+    .check(base.clone().take(Take::last(2)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert_eq!(
+    p_last
+      .items()
+      .iter()
+      .map(|r| r.id.as_str())
+      .collect::<Vec<_>>(),
+    ["d", "e"]
+  );
+  assert_eq!((p_last.before(), p_last.after()), (More::Yes, More::No));
+
+  let p_all = gate
+    .check(base.take(Take::first(5)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert_eq!(p_all.items().len(), 5);
+  assert_eq!((p_all.before(), p_all.after()), (More::No, More::No));
+}
+
+#[test]
+fn page_forward_after_and_backward_before_strictly_exclusive() {
+  let rows = [
+    SortRow::new("a", 1),
+    SortRow::new("b", 2),
+    SortRow::new("c", 3),
+    SortRow::new("d", 4),
+    SortRow::new("e", 5),
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let base = Request::<SortRow>::list().order([SortRow::K1.asc()]);
+
+  let p1 = gate
+    .check(base.clone().take(Take::first(2)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  let tok_b = p1.end().unwrap().as_str();
+  let p2 = gate
+    .check(base.clone().take(Take::first(2).after(tok_b)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert_eq!(
+    p2.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+    ["c", "d"]
+  );
+  assert_eq!((p2.before(), p2.after()), (More::Perhaps, More::Yes));
+
+  let tok_d = p2.end().unwrap().as_str();
+  let back = gate
+    .check(base.clone().take(Take::last(2).before(tok_d)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert_eq!(
+    back
+      .items()
+      .iter()
+      .map(|r| r.id.as_str())
+      .collect::<Vec<_>>(),
+    ["b", "c"]
+  );
+  assert_eq!((back.before(), back.after()), (More::Yes, More::Perhaps));
+
+  assert_eq!(
+    walk_forward(&gate, &base, &rows, 2, |r| r.id.clone()),
+    ["a", "b", "c", "d", "e"]
+  );
+  assert_eq!(
+    walk_backward(&gate, &base, &rows, 2, |r| r.id.clone()),
+    ["a", "b", "c", "d", "e"]
+  );
+}
+
+#[test]
+fn page_past_end_and_before_start_are_empty() {
+  let rows = [SortRow::new("a", 1), SortRow::new("b", 2)];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let base = Request::<SortRow>::list().order([SortRow::K1.asc()]);
+
+  let all = gate
+    .check(base.clone().take(Take::first(10)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  let first_tok = all.start().unwrap().as_str();
+  let last_tok = all.end().unwrap().as_str();
+
+  let past = gate
+    .check(base.clone().take(Take::first(5).after(last_tok)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert!(past.items().is_empty());
+  assert!(past.start().is_none() && past.end().is_none());
+  assert_eq!((past.before(), past.after()), (More::Perhaps, More::No));
+
+  let before = gate
+    .check(base.take(Take::last(5).before(first_tok)))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &rows)
+    .unwrap();
+  assert!(before.items().is_empty());
+  assert!(before.start().is_none() && before.end().is_none());
+  assert_eq!((before.before(), before.after()), (More::No, More::Perhaps));
+}
+
+#[test]
+fn page_cursor_over_duplicate_sort_keys_string_and_wide_i64_ids() {
+  let rows = [
+    SortRow::new("u-09b", 1),
+    SortRow::new("u-01a", 1),
+    SortRow::new("u-04z", 1),
+    SortRow::new("u-02c", 2),
+    SortRow::new("u-08f", 2),
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let base = Request::<SortRow>::list().order([SortRow::K1.asc()]);
+  let expected = ["u-01a", "u-04z", "u-09b", "u-02c", "u-08f"];
+  for size in [1, 2] {
+    assert_eq!(
+      walk_forward(&gate, &base, &rows, size, |r| r.id.clone()),
+      expected
+    );
+    assert_eq!(
+      walk_backward(&gate, &base, &rows, size, |r| r.id.clone()),
+      expected
+    );
+  }
+
+  let wide_rows = [
+    WideKeyRow {
+      id: i64::MAX,
+      bucket: 7,
+    },
+    WideKeyRow {
+      id: i64::MIN,
+      bucket: 7,
+    },
+    WideKeyRow {
+      id: i64::MAX - 1,
+      bucket: 7,
+    },
+    WideKeyRow { id: 0, bucket: 7 },
+  ];
+  let wide_base = Request::<WideKeyRow>::list().order([WideKeyRow::BUCKET.asc()]);
+  let wide_expected = [
+    i64::MIN.to_string(),
+    "0".to_owned(),
+    (i64::MAX - 1).to_string(),
+    i64::MAX.to_string(),
+  ];
+  assert_eq!(
+    walk_forward(&gate, &wide_base, &wide_rows, 1, |r| r.id.to_string()),
+    wide_expected
+  );
+  assert_eq!(
+    walk_backward(&gate, &wide_base, &wide_rows, 2, |r| r.id.to_string()),
+    wide_expected
+  );
+}
+
+#[test]
+fn page_cursor_on_and_off_null_rows_all_modes() {
+  let rows = [
+    SortRow {
+      n1: None,
+      ..SortRow::new("n-a", 0)
+    },
+    SortRow {
+      n1: None,
+      ..SortRow::new("n-b", 0)
+    },
+    SortRow {
+      n1: Some(10),
+      ..SortRow::new("v-1", 0)
+    },
+    SortRow {
+      n1: Some(20),
+      ..SortRow::new("v-2", 0)
+    },
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let modes = [
+    (
+      SortRow::N1.asc().nulls_first(),
+      ["n-a", "n-b", "v-1", "v-2"],
+    ),
+    (SortRow::N1.asc().nulls_last(), ["v-1", "v-2", "n-a", "n-b"]),
+    (
+      SortRow::N1.desc().nulls_first(),
+      ["n-b", "n-a", "v-2", "v-1"],
+    ),
+    (
+      SortRow::N1.desc().nulls_last(),
+      ["v-2", "v-1", "n-b", "n-a"],
+    ),
+  ];
+  for (key, expected) in modes {
+    let base = Request::<SortRow>::list().order([key]);
+    // Page size 1 forces anchors to land on EVERY row (both null and non-null) in both directions.
+    assert_eq!(
+      walk_forward(&gate, &base, &rows, 1, |r| r.id.clone()),
+      expected
+    );
+    assert_eq!(
+      walk_backward(&gate, &base, &rows, 1, |r| r.id.clone()),
+      expected
+    );
+  }
+}
+
+#[test]
+fn page_cursor_with_deleted_or_hidden_anchor_still_seeks() {
+  let rows = [
+    SortRow::new("a", 1),
+    SortRow::new("b", 2),
+    SortRow::new("c", 3),
+    SortRow::new("d", 4),
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let base = Request::<SortRow>::list().order([SortRow::K1.asc()]);
+  let base_q = gate.check(base.clone()).unwrap();
+  let matcher = base_q.matcher().unwrap();
+  let tok_b = matcher.token(&gate, &rows[1]).unwrap();
+
+  // Delete anchor row `b` from the slice: seeking still skips `a` and yields `c`, `d`.
+  let remaining = [&rows[0], &rows[2], &rows[3]];
+  let after_b = gate
+    .check(base.clone().take(Take::first(5).after(tok_b.as_str())))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, remaining.iter().copied())
+    .unwrap();
+  assert_eq!(
+    after_b
+      .items()
+      .iter()
+      .map(|r| r.id.as_str())
+      .collect::<Vec<_>>(),
+    ["c", "d"]
+  );
+  let before_b = gate
+    .check(base.take(Take::last(5).before(tok_b.as_str())))
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, remaining.iter().copied())
+    .unwrap();
+  assert_eq!(
+    before_b
+      .items()
+      .iter()
+      .map(|r| r.id.as_str())
+      .collect::<Vec<_>>(),
+    ["a"]
+  );
+
+  // Anchor row hidden by a guard on a guarded entity still seeks strictly beyond its encoded keys.
+  let members = [
+    Member::new(1, 1, "a"),
+    Member::new(2, 2, "b"), // hidden from tenant 1
+    Member::new(3, 1, "c"),
+  ];
+  let m_base = Request::<Member>::list().order([Member::NAME.asc()]);
+  let tok_hidden = gate
+    .check(m_base.clone())
+    .unwrap()
+    .guard(&Viewer { tenant: 2 })
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .token(&gate, &members[1])
+    .unwrap();
+  let after_hidden = gate
+    .check(m_base.take(Take::first(5).after(tok_hidden.as_str())))
+    .unwrap()
+    .guard(&Viewer { tenant: 1 })
+    .unwrap()
+    .matcher()
+    .unwrap()
+    .page(&gate, &members)
+    .unwrap();
+  assert_eq!(
+    after_hidden
+      .items()
+      .iter()
+      .map(|m| m.id)
+      .collect::<Vec<_>>(),
+    [3]
+  );
+}
+
+#[test]
+fn page_cursor_four_column_mixed_directions_and_composite_member() {
+  let make = |id: &str, k1: i64, k2: &str, k3: i64, k4: i64, city: Option<&str>| SortRow {
+    id: id.into(),
+    k1,
+    k2: k2.into(),
+    k3,
+    k4,
+    n1: None,
+    n2: None,
+    addr: city.map(|c| Address {
+      city: c.into(),
+      zip: None,
+      detail: None,
+    }),
+  };
+  let rows = [
+    make("r1", 1, "b", 1, 2, Some("Zurich")),
+    make("r2", 1, "b", 1, 5, Some("Bern")),
+    make("r3", 1, "b", 2, 1, None),
+    make("r4", 1, "a", 1, 1, Some("Basel")),
+    make("r5", 2, "a", 1, 1, Some("Bern")),
+    make("r6", 1, "b", 1, 5, Some("Geneva")),
+  ];
+  let settings = Settings::new();
+  let gate = Gate::trusted(&settings);
+  let base4 = Request::<SortRow>::list().order([
+    SortRow::K1.asc(),
+    SortRow::K2.desc(),
+    SortRow::K3.asc(),
+    SortRow::K4.desc(),
+  ]);
+  // Tied on all 4 keys: r6 and r2 break ties by ID desc (direction of last kept key k4.desc()).
+  let expected4 = ["r6", "r2", "r1", "r3", "r4", "r5"];
+  for size in [1, 2, 3] {
+    assert_eq!(
+      walk_forward(&gate, &base4, &rows, size, |r| r.id.clone()),
+      expected4
+    );
+    assert_eq!(
+      walk_backward(&gate, &base4, &rows, size, |r| r.id.clone()),
+      expected4
+    );
+  }
+
+  let base_comp =
+    Request::<SortRow>::list().order([SortRow::ADDR.then(Address::CITY).asc().nulls_last()]);
+  let expected_comp = ["r4", "r2", "r5", "r6", "r1", "r3"];
+  assert_eq!(
+    walk_forward(&gate, &base_comp, &rows, 2, |r| r.id.clone()),
+    expected_comp
+  );
+  assert_eq!(
+    walk_backward(&gate, &base_comp, &rows, 2, |r| r.id.clone()),
+    expected_comp
+  );
+}
