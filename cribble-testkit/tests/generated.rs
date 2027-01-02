@@ -1,9 +1,10 @@
 //! Items that a generator wrote, for types that stand elsewhere in its crate: `generator.rs` makes them.
 
 use cribble::{
-  Borrows, Cell, Filter, FilterInput, Gate, GuardIn, Holds, Length, LiftIn, Memory, Meta, Number,
-  Path, Row, Scalar, Settings, ValueRef, check_row,
-  input::{Ordered, Presence, Textual},
+  Borrows, Cell, Filter, FilterInput, Gate, GuardIn, Holds, Length, LiftIn, Memory, Meta,
+  NullOrder, Number, Path, Request, Row, Scalar, Settings, SortKey, ValueRef, check_row,
+  input::{Direction, Ordered, Presence, Textual},
+  plan::Part,
   read::Reader,
 };
 use cribble_testkit::memory::Metered;
@@ -81,6 +82,60 @@ mod rows {
   pub struct Note<A: Allocator = Global> {
     pub text: Utf8Bytes<A>,
   }
+
+  pub enum IssueOrderField {
+    ProjectId,
+    No,
+    ParentNo,
+    ProjectName,
+    StayEnd,
+  }
+
+  pub struct IssueOrder {
+    pub field: IssueOrderField,
+    pub direction: cribble::input::Presence<cribble::input::Direction>,
+    pub nulls: cribble::input::Presence<cribble::input::Nulls>,
+  }
+}
+
+mod deep_rows {
+  use cribble::input::{Direction, Nulls, Presence};
+
+  pub struct Owner {
+    pub id: i64,
+    pub name: String,
+  }
+
+  pub struct Place {
+    pub city: String,
+    pub owner_id: i64,
+  }
+
+  pub struct Team {
+    pub id: i64,
+    pub owner_id: i64,
+    pub place: Place,
+  }
+
+  pub struct Task {
+    pub id: i64,
+    pub team_id: i64,
+    pub place: Place,
+  }
+
+  pub enum TaskOrderField {
+    Id,
+    TeamId,
+    TeamOwnerName,
+    TeamPlaceCity,
+    PlaceOwnerName,
+  }
+
+  pub struct TaskOrder {
+    pub field: TaskOrderField,
+    pub direction: Presence<Direction>,
+    pub nulls: Presence<Nulls>,
+  }
 }
 
 mod memory_rows {
@@ -118,6 +173,12 @@ mod generated {
   include!("generated/scalars.rs");
   include!("generated/rows.rs");
   include!("generated/filters.rs");
+  mod orders {
+    #![forbid(dead_code)]
+    use super::{IssueFields, ProjectFields, StayFields};
+    include!("generated/orders.rs");
+  }
+  pub use orders::{OwnerFields, PlaceFields, TaskFields, TeamFields};
 }
 
 mod setters {
@@ -230,6 +291,147 @@ fn the_rows_are_whole() {
   let of_the_web = IssueFields::PROJECT.is(ProjectFields::NAME.borrowed().eq("web"));
   let _: Filter<Issue> = IssueFields::PARENT.is(of_the_web);
   let _: Filter<Issue> = IssueFields::PARTS.any(IssueFields::STAY.then(StayFields::END).gt(3));
+}
+
+#[test]
+fn model_orders_compile_beside_and_resolve_three_step_plans() {
+  use deep_rows::{Task, TaskOrder, TaskOrderField};
+  use generated::{
+    IssueFields, OwnerFields, PlaceFields, ProjectFields, StayFields, TaskFields, TeamFields,
+  };
+  use rows::{Issue, IssueOrder, IssueOrderField};
+
+  let settings = Settings::new().with_null_order(NullOrder::Last);
+  let gate = Gate::untrusted(&settings);
+
+  // `rows::Issue` has `module = "crate::rows"` with `Place::Beside` -> bare `IssueFields` / `ProjectFields` / `StayFields`.
+  let issue_order = IssueOrder {
+    field: IssueOrderField::ProjectName,
+    direction: Presence::Value(Direction::Desc),
+    nulls: Presence::Absent,
+  };
+  let issue_checked = gate
+    .check(Request::<Issue>::list().order([issue_order]))
+    .unwrap()
+    .guard(&1)
+    .unwrap();
+  let issue_plan = issue_checked.plan();
+  assert_eq!(issue_plan.links().len(), 1);
+  assert_eq!(issue_plan.links()[0].far(), Meta::of::<rows::Project>());
+  let issue_keys = issue_plan
+    .parts()
+    .unwrap()
+    .find_map(|p| match p {
+      Part::Order(order) => Some(order.keys()),
+      _ => None,
+    })
+    .unwrap();
+  assert_eq!(issue_keys[0].member().route(), &[0]);
+  assert_eq!(issue_keys[0].member().at(), ProjectFields::NAME.steps());
+  assert!(issue_keys[0].is_descending());
+
+  let stay_key = SortKey::<Issue>::from(IssueOrderField::StayEnd);
+  assert_eq!(
+    stay_key.raw().at(),
+    IssueFields::STAY.then(StayFields::END).steps()
+  );
+
+  let check_task = |field: TaskOrderField| {
+    let order = TaskOrder {
+      field,
+      direction: Presence::Absent,
+      nulls: Presence::Absent,
+    };
+    gate.check(Request::<Task>::list().order([order])).unwrap()
+  };
+
+  // 1) relation + relation + member: `team.owner.name`
+  let rr = check_task(TaskOrderField::TeamOwnerName);
+  let rr_plan = rr.plan();
+  assert_eq!(rr_plan.links().len(), 2);
+  assert_eq!(rr_plan.links()[0].from(), Meta::of::<Task>());
+  assert_eq!(rr_plan.links()[0].far(), Meta::of::<deep_rows::Team>());
+  assert_eq!(rr_plan.links()[1].from(), Meta::of::<deep_rows::Team>());
+  assert_eq!(rr_plan.links()[1].far(), Meta::of::<deep_rows::Owner>());
+  let rr_keys = rr_plan
+    .parts()
+    .unwrap()
+    .find_map(|p| match p {
+      Part::Order(order) => Some(order.keys()),
+      _ => None,
+    })
+    .unwrap();
+  assert_eq!(rr_keys[0].member().route(), &[0, 1]);
+  assert_eq!(rr_keys[0].member().at(), OwnerFields::NAME.steps());
+  assert_eq!(
+    SortKey::<Task>::from(TaskOrderField::TeamOwnerName)
+      .raw()
+      .at(),
+    TaskFields::TEAM
+      .then(TeamFields::OWNER.then(OwnerFields::NAME))
+      .asc()
+      .raw()
+      .at()
+  );
+
+  // 2) relation + composite + member: `team.place.city`
+  let rc = check_task(TaskOrderField::TeamPlaceCity);
+  let rc_plan = rc.plan();
+  assert_eq!(rc_plan.links().len(), 1);
+  assert_eq!(rc_plan.links()[0].from(), Meta::of::<Task>());
+  assert_eq!(rc_plan.links()[0].far(), Meta::of::<deep_rows::Team>());
+  let rc_keys = rc_plan
+    .parts()
+    .unwrap()
+    .find_map(|p| match p {
+      Part::Order(order) => Some(order.keys()),
+      _ => None,
+    })
+    .unwrap();
+  assert_eq!(rc_keys[0].member().route(), &[0]);
+  assert_eq!(
+    rc_keys[0].member().at(),
+    TeamFields::PLACE.then(PlaceFields::CITY).steps()
+  );
+  assert_eq!(
+    SortKey::<Task>::from(TaskOrderField::TeamPlaceCity)
+      .raw()
+      .at(),
+    TaskFields::TEAM
+      .then(TeamFields::PLACE.then(PlaceFields::CITY))
+      .asc()
+      .raw()
+      .at()
+  );
+
+  // 3) composite + relation + member: `place.owner.name`
+  let cr = check_task(TaskOrderField::PlaceOwnerName);
+  let cr_plan = cr.plan();
+  assert_eq!(cr_plan.links().len(), 1);
+  assert_eq!(cr_plan.links()[0].from(), Meta::of::<Task>());
+  assert_eq!(cr_plan.links()[0].prefix(), TaskFields::PLACE.steps());
+  assert_eq!(cr_plan.links()[0].far(), Meta::of::<deep_rows::Owner>());
+  let cr_keys = cr_plan
+    .parts()
+    .unwrap()
+    .find_map(|p| match p {
+      Part::Order(order) => Some(order.keys()),
+      _ => None,
+    })
+    .unwrap();
+  assert_eq!(cr_keys[0].member().route(), &[0]);
+  assert_eq!(cr_keys[0].member().at(), OwnerFields::NAME.steps());
+  assert_eq!(
+    SortKey::<Task>::from(TaskOrderField::PlaceOwnerName)
+      .raw()
+      .at(),
+    TaskFields::PLACE
+      .to(PlaceFields::OWNER)
+      .then(OwnerFields::NAME)
+      .asc()
+      .raw()
+      .at()
+  );
 }
 
 #[test]
