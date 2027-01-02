@@ -1,5 +1,7 @@
 //! End-to-end behavioural laws for filters, nulls, empty groups and lists, text folding,
 //! collections, composites, relations, sorting, and cursor pagination over in-memory rows.
+//!
+//! case_text_search_on_equal_scalar: E0277, "this type's operators do not include text search"
 #![allow(dead_code, unexpected_cfgs)]
 
 use cribble::{
@@ -1265,5 +1267,1379 @@ fn empty_inner_filter_under_collection_and_relation_quantifiers() {
     .map(|r| r.id)
     .collect();
   assert_eq!(got, [10]);
+}
+
+// ---- 4. Text, escapes, case, non-ASCII
+
+#[test]
+fn text_prefix_suffix_infix_and_empty_needle() {
+  let rows = [
+    Item {
+      opt_text: Some("alpha_beta_gamma".into()),
+      ..Item::base(1)
+    },
+    Item {
+      opt_text: Some("alpha".into()),
+      ..Item::base(2)
+    },
+    Item {
+      opt_text: Some("".into()),
+      ..Item::base(3)
+    },
+    Item {
+      opt_text: None,
+      ..Item::base(4)
+    },
+  ];
+  assert_eq!(
+    match_items(Item::OPT_TEXT.starts_with("alpha"), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(!Item::OPT_TEXT.starts_with("alpha"), &rows),
+    [3]
+  );
+  assert_eq!(match_items(Item::OPT_TEXT.ends_with("gamma"), &rows), [1]);
+  assert_eq!(
+    match_items(!Item::OPT_TEXT.ends_with("gamma"), &rows),
+    [2, 3]
+  );
+  assert_eq!(match_items(Item::OPT_TEXT.contains("beta"), &rows), [1]);
+  assert_eq!(match_items(!Item::OPT_TEXT.contains("beta"), &rows), [2, 3]);
+
+  assert_eq!(
+    match_items(Item::OPT_TEXT.starts_with(""), &rows),
+    [1, 2, 3]
+  );
+  assert_eq!(match_items(Item::OPT_TEXT.ends_with(""), &rows), [1, 2, 3]);
+  assert_eq!(match_items(Item::OPT_TEXT.contains(""), &rows), [1, 2, 3]);
+  assert!(match_items(!Item::OPT_TEXT.starts_with(""), &rows).is_empty());
+  assert!(match_items(!Item::OPT_TEXT.ends_with(""), &rows).is_empty());
+  assert!(match_items(!Item::OPT_TEXT.contains(""), &rows).is_empty());
+}
+
+#[test]
+fn text_metacharacters_matched_literally() {
+  let rows = [
+    Item {
+      name: "50%off".into(),
+      ..Item::base(1)
+    },
+    Item {
+      name: "500off".into(),
+      ..Item::base(2)
+    },
+    Item {
+      name: "a_b".into(),
+      ..Item::base(3)
+    },
+    Item {
+      name: "axb".into(),
+      ..Item::base(4)
+    },
+    Item {
+      name: r"dir\file".into(),
+      ..Item::base(5)
+    },
+    Item {
+      name: "dirfile".into(),
+      ..Item::base(6)
+    },
+    Item {
+      name: "$100".into(),
+      ..Item::base(7)
+    },
+    Item {
+      name: "100".into(),
+      ..Item::base(8)
+    },
+  ];
+  assert_eq!(match_items(Item::NAME.contains("%"), &rows), [1]);
+  assert_eq!(match_items(Item::NAME.starts_with("50%"), &rows), [1]);
+  assert_eq!(match_items(Item::NAME.starts_with("a_b"), &rows), [3]);
+  assert_eq!(match_items(Item::NAME.ends_with("_b"), &rows), [3]);
+  assert_eq!(match_items(Item::NAME.contains(r"\"), &rows), [5]);
+  assert_eq!(match_items(Item::NAME.starts_with("$"), &rows), [7]);
+  assert_eq!(match_items(Item::NAME.eq("a_b".into()), &rows), [3]);
+}
+
+#[test]
+fn text_ascii_case_folding_and_boundary_chars() {
+  let rows = [
+    Item {
+      name: "HelloWorld".into(),
+      ..Item::base(1)
+    },
+    Item {
+      name: "helloworld".into(),
+      ..Item::base(2)
+    },
+    Item {
+      name: "X@1".into(),
+      ..Item::base(3)
+    },
+    Item {
+      name: "x[1".into(),
+      ..Item::base(4)
+    },
+    Item {
+      name: "xa1".into(),
+      ..Item::base(5)
+    },
+    Item {
+      name: "other".into(),
+      ..Item::base(6)
+    },
+  ];
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().eq("HELLOWORLD".into()), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().ne("HELLOWORLD".into()), &rows),
+    [3, 4, 5, 6]
+  );
+  assert_eq!(
+    match_items(
+      Item::NAME
+        .ascii_ci()
+        .is_in(["helloworld".into(), "OTHER".into()]),
+      &rows
+    ),
+    [1, 2, 6]
+  );
+  assert_eq!(
+    match_items(
+      Item::NAME
+        .ascii_ci()
+        .not_in(["helloworld".into(), "OTHER".into()]),
+      &rows
+    ),
+    [3, 4, 5]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().starts_with("hElLo"), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().ends_with("WORLD"), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().contains("LoWo"), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(!Item::NAME.ascii_ci().contains("LoWo"), &rows),
+    [3, 4, 5, 6]
+  );
+  // '@' (0x40) is immediately before 'A' (0x41) while '[' (0x5B) is after 'Z'.
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().starts_with("x@"), &rows),
+    [3]
+  );
+}
+
+#[test]
+fn text_ascii_ci_does_not_fold_non_ascii() {
+  let rows = [
+    Item {
+      name: "æon".into(),
+      ..Item::base(1)
+    },
+    Item {
+      name: "Æon".into(),
+      ..Item::base(2)
+    },
+    Item {
+      name: "café".into(),
+      ..Item::base(3)
+    },
+    Item {
+      name: "cafÉ".into(),
+      ..Item::base(4)
+    },
+    Item {
+      name: "über".into(),
+      ..Item::base(5)
+    },
+    Item {
+      name: "Über".into(),
+      ..Item::base(6)
+    },
+    Item {
+      name: "straße".into(),
+      ..Item::base(7)
+    },
+  ];
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().eq("æON".into()), &rows),
+    [1]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().eq("ÆON".into()), &rows),
+    [2]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().is_in(["CAFé".into()]), &rows),
+    [3]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().ends_with("É"), &rows),
+    [4]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().starts_with("ü"), &rows),
+    [5]
+  );
+  assert_eq!(
+    match_items(Item::NAME.ascii_ci().starts_with("Ü"), &rows),
+    [6]
+  );
+  assert!(match_items(Item::NAME.ascii_ci().contains("SS"), &rows).is_empty());
+}
+
+#[test]
+fn text_ordering_exact_utf8_codepoints() {
+  let rows = [
+    Item {
+      name: "Z".into(),
+      ..Item::base(1)
+    },
+    Item {
+      name: "a".into(),
+      ..Item::base(2)
+    },
+    Item {
+      name: "\u{00E9}".into(), // é
+      ..Item::base(3)
+    },
+    Item {
+      name: "\u{D7FF}".into(),
+      ..Item::base(4)
+    },
+    Item {
+      name: "\u{E000}".into(),
+      ..Item::base(5)
+    },
+    Item {
+      name: "\u{10FFFF}".into(),
+      ..Item::base(6)
+    },
+  ];
+  assert_eq!(match_items(Item::NAME.lt("a".into()), &rows), [1]);
+  assert_eq!(
+    match_items(Item::NAME.le("\u{00E9}".into()), &rows),
+    [1, 2, 3]
+  );
+  assert_eq!(match_items(Item::NAME.gt("\u{D7FF}".into()), &rows), [5, 6]);
+  assert_eq!(
+    match_items(Item::NAME.ge("\u{D7FF}".into()), &rows),
+    [4, 5, 6]
+  );
+  assert_eq!(
+    match_items(Item::NAME.lt("\u{10FFFF}".into()), &rows),
+    [1, 2, 3, 4, 5]
+  );
+}
+
+#[test]
+fn text_ops_unavailable_on_equality_only_scalar() {
+  let rows = [
+    Item {
+      tag_id: OpaqueId("00000000-0000-0000-0000-000000000001".into()),
+      ..Item::base(1)
+    },
+    Item {
+      tag_id: OpaqueId("00000000-0000-0000-0000-000000000002".into()),
+      ..Item::base(2)
+    },
+  ];
+  let u1 = OpaqueId("00000000-0000-0000-0000-000000000001".into());
+  let u2 = OpaqueId("00000000-0000-0000-0000-000000000002".into());
+  assert_eq!(match_items(Item::TAG_ID.eq(u1.clone()), &rows), [1]);
+  assert_eq!(match_items(Item::TAG_ID.ne(u1), &rows), [2]);
+  assert_eq!(match_items(Item::TAG_ID.is_in([u2.clone()]), &rows), [2]);
+  assert_eq!(match_items(Item::TAG_ID.not_in([u2]), &rows), [1]);
+}
+
+#[cfg(case_text_search_on_equal_scalar)]
+fn text_search_on_equal_scalar() -> Filter<Item> {
+  Item::TAG_ID.contains("0001")
+}
+
+#[test]
+fn regex_matches_rejected_as_not_yet() {
+  let settings = Settings::new();
+  let gate = Gate::untrusted(&settings);
+  let input = ItemFilter {
+    pattern: Presence::Value(Matching::default().with_matches(Utf8Bytes::from("^alpha$"))),
+    ..ItemFilter::default()
+  };
+  let req = gate.read(&input);
+  let err = gate.check(req).unwrap_err();
+  assert!(
+    matches!(err, Rejection::NotYet(why) if why.what() == "a regular expression"),
+    "{err:?}"
+  );
+}
+
+// ---- 5. Collections and composites
+
+#[test]
+fn scalar_collection_operators_across_types() {
+  let b = |s: &'static [u8]| Bytes::from(s);
+  let rows = [
+    Item {
+      tags: vec!["a".into(), "b".into()],
+      nums: vec![1, 2],
+      floats: vec![1.5, 2.5],
+      decs: vec![Dec::new(10, 1), Dec::new(25, 1)],
+      flags: vec![true],
+      blobs: vec![b(b"\x01"), b(b"\x02")],
+      times: vec![Stamp::new(10), Stamp::new(20)],
+      statuses: vec![Status::Active, Status::Paused],
+      ..Item::base(1)
+    },
+    Item {
+      tags: vec!["b".into(), "c".into()],
+      nums: vec![2, 3],
+      floats: vec![2.5],
+      decs: vec![Dec::new(100, 2)],
+      flags: vec![true, false],
+      blobs: vec![b(b"\x02")],
+      times: vec![Stamp::new(20)],
+      statuses: vec![Status::Closed],
+      ..Item::base(2)
+    },
+    Item::base(3),
+  ];
+  assert_eq!(match_items(Item::TAGS.has("a".into()), &rows), [1]);
+  assert_eq!(match_items(!Item::TAGS.has("a".into()), &rows), [2, 3]);
+  assert_eq!(
+    match_items(Item::TAGS.has_all(["a".into(), "b".into()]), &rows),
+    [1]
+  );
+  assert_eq!(
+    match_items(Item::TAGS.has_any(["a".into(), "c".into()]), &rows),
+    [1, 2]
+  );
+  assert_eq!(
+    match_items(Item::TAGS.within_set(["a".into(), "b".into()]), &rows),
+    [1, 3]
+  );
+  assert_eq!(match_items(Item::TAGS.is_empty(), &rows), [3]);
+  assert_eq!(match_items(!Item::TAGS.is_empty(), &rows), [1, 2]);
+  assert_eq!(match_items(Item::TAGS.count().eq(2), &rows), [1, 2]);
+  assert_eq!(match_items(Item::TAGS.count().lt(2), &rows), [3]);
+  assert_eq!(match_items(Item::NUMS.has_all([1, 2]), &rows), [1]);
+  assert_eq!(match_items(Item::FLOATS.has(1.5), &rows), [1]);
+  assert_eq!(match_items(Item::DECS.has(Dec::new(1, 0)), &rows), [1, 2]);
+  assert_eq!(match_items(Item::FLAGS.has(false), &rows), [2]);
+  assert_eq!(match_items(Item::BLOBS.has(b(b"\x01")), &rows), [1]);
+  assert_eq!(match_items(Item::TIMES.has(Stamp::new(10)), &rows), [1]);
+  assert_eq!(
+    match_items(
+      Item::STATUSES.has_any([Status::Active, Status::Closed]),
+      &rows
+    ),
+    [1, 2]
+  );
+}
+
+#[test]
+fn collection_element_quantifiers_nested_logic() {
+  let rows = [
+    Item {
+      tags: vec!["Alpha".into(), "Beta".into()],
+      pairs: vec![
+        TagPair {
+          name: "x".into(),
+          score: Some(10),
+        },
+        TagPair {
+          name: "y".into(),
+          score: Some(20),
+        },
+      ],
+      ..Item::base(1)
+    },
+    Item {
+      tags: vec!["ALPHA".into(), "gamma".into()],
+      pairs: vec![
+        TagPair {
+          name: "x".into(),
+          score: Some(5),
+        },
+        TagPair {
+          name: "z".into(),
+          score: None,
+        },
+      ],
+      ..Item::base(2)
+    },
+    Item {
+      tags: vec![],
+      pairs: vec![],
+      ..Item::base(3)
+    },
+  ];
+  let item = Item::TAGS.item();
+  let has_folded = Item::TAGS.any(
+    item
+      .ascii_ci()
+      .starts_with("al")
+      .and(!item.ascii_ci().contains("zz")),
+  );
+  assert_eq!(match_items(has_folded, &rows), [1, 2]);
+  assert_eq!(
+    match_items(Item::TAGS.none(item.ascii_ci().eq("GAMMA".into())), &rows),
+    [1, 3]
+  );
+  assert_eq!(
+    match_items(
+      Item::TAGS.all(
+        item
+          .ascii_ci()
+          .starts_with("a")
+          .or(item.ascii_ci().starts_with("b"))
+      ),
+      &rows
+    ),
+    [1, 3]
+  );
+
+  assert_eq!(
+    match_items(
+      Item::PAIRS.any(TagPair::NAME.eq("x".into()).and(TagPair::SCORE.ge(10))),
+      &rows
+    ),
+    [1]
+  );
+  assert_eq!(
+    match_items(Item::PAIRS.all(TagPair::SCORE.ge(10)), &rows),
+    [1, 3]
+  );
+  assert_eq!(
+    match_items(Item::PAIRS.none(TagPair::SCORE.is_null()), &rows),
+    [1, 3]
+  );
+}
+
+#[test]
+fn nullable_collection_null_differs_from_empty() {
+  let rows = [
+    Item {
+      opt_tags: None,
+      ..Item::base(1)
+    },
+    Item {
+      opt_tags: Some(vec![]),
+      ..Item::base(2)
+    },
+    Item {
+      opt_tags: Some(vec!["a".into()]),
+      ..Item::base(3)
+    },
+  ];
+  assert_eq!(match_items(Item::OPT_TAGS.is_null(), &rows), [1]);
+  assert_eq!(match_items(Item::OPT_TAGS.is_present(), &rows), [2, 3]);
+
+  let item = Item::OPT_TAGS.item();
+  for filter in [
+    Item::OPT_TAGS.has("a".into()),
+    !Item::OPT_TAGS.has("a".into()),
+    Item::OPT_TAGS.has_all([]),
+    !Item::OPT_TAGS.has_all([]),
+    Item::OPT_TAGS.has_any(["a".into()]),
+    !Item::OPT_TAGS.has_any(["a".into()]),
+    Item::OPT_TAGS.within_set([]),
+    !Item::OPT_TAGS.within_set([]),
+    Item::OPT_TAGS.any(item.eq("a".into())),
+    !Item::OPT_TAGS.any(item.eq("a".into())),
+    Item::OPT_TAGS.all(item.eq("a".into())),
+    !Item::OPT_TAGS.all(item.eq("a".into())),
+    Item::OPT_TAGS.none(item.eq("a".into())),
+    !Item::OPT_TAGS.none(item.eq("a".into())),
+    Item::OPT_TAGS.is_empty(),
+    !Item::OPT_TAGS.is_empty(),
+    Item::OPT_TAGS.count().eq(0),
+    !Item::OPT_TAGS.count().eq(0),
+  ] {
+    assert!(!match_items(filter, &rows).contains(&1));
+  }
+  assert_eq!(match_items(Item::OPT_TAGS.is_empty(), &rows), [2]);
+  assert_eq!(match_items(Item::OPT_TAGS.count().eq(0), &rows), [2]);
+}
+
+#[test]
+fn nullable_elements_inside_collection() {
+  let rows = [
+    Item {
+      sparse: vec![Some(1), None],
+      ..Item::base(1)
+    },
+    Item {
+      sparse: vec![Some(1), Some(2)],
+      ..Item::base(2)
+    },
+    Item {
+      sparse: vec![],
+      ..Item::base(3)
+    },
+    Item {
+      sparse: vec![None],
+      ..Item::base(4)
+    },
+  ];
+  let el = Item::SPARSE.item();
+  assert_eq!(match_items(Item::SPARSE.count().eq(2), &rows), [1, 2]);
+  assert_eq!(match_items(Item::SPARSE.count().eq(1), &rows), [4]);
+  assert_eq!(match_items(Item::SPARSE.any(el.is_null()), &rows), [1, 4]);
+  assert_eq!(match_items(Item::SPARSE.all(el.gt(0)), &rows), [2, 3]);
+  assert_eq!(match_items(Item::SPARSE.none(el.is_null()), &rows), [2, 3]);
+}
+
+#[test]
+fn composite_member_nested_nullable_and_whole_equality() {
+  let a1 = Address {
+    city: "Oslo".into(),
+    zip: Some(100),
+    detail: Some(Detail {
+      code: "N1".into(),
+      weight: Some(5),
+    }),
+  };
+  let a2 = Address {
+    city: "Paris".into(),
+    zip: Some(200),
+    detail: None,
+  };
+  let rows = [
+    Item {
+      addr: Some(a1.clone()),
+      fixed_addr: a1.clone(),
+      ..Item::base(1)
+    },
+    Item {
+      addr: Some(a2.clone()),
+      fixed_addr: a2.clone(),
+      ..Item::base(2)
+    },
+    Item {
+      addr: None,
+      fixed_addr: a2,
+      ..Item::base(3)
+    },
+  ];
+  assert_eq!(
+    match_items(Item::ADDR.then(Address::CITY).eq("Oslo".into()), &rows),
+    [1]
+  );
+  assert_eq!(
+    match_items(
+      Item::ADDR
+        .then(Address::DETAIL)
+        .then(Detail::CODE)
+        .eq("N1".into()),
+      &rows
+    ),
+    [1]
+  );
+  assert_eq!(
+    match_items(
+      Item::ADDR
+        .then(Address::DETAIL)
+        .then(Detail::WEIGHT)
+        .is_null(),
+      &rows
+    ),
+    [2, 3]
+  );
+  assert_eq!(
+    match_items(Item::ADDR.then(Address::CITY).is_null(), &rows),
+    [3]
+  );
+  assert_eq!(match_items(Item::FIXED_ADDR.eq(a1.clone()), &rows), [1]);
+  assert_eq!(match_items(Item::FIXED_ADDR.ne(a1.clone()), &rows), [2, 3]);
+  assert_eq!(
+    match_items(Item::FIXED_ADDR.is_in([a1.clone()]), &rows),
+    [1]
+  );
+  assert_eq!(
+    match_items(Item::FIXED_ADDR.not_in([a1.clone()]), &rows),
+    [2, 3]
+  );
+  assert_eq!(match_items(Item::ADDR.eq(a1.clone()), &rows), [1]);
+  assert_eq!(match_items(Item::ADDR.ne(a1.clone()), &rows), [2]);
+  assert_eq!(match_items(Item::ADDR.differs_from(a1), &rows), [2, 3]);
+}
+
+// ---- 6. Relations
+
+fn relation_fixture() -> (Vec<Org>, Vec<Team>, Vec<Group>, Vec<Member>) {
+  let orgs = vec![
+    Org {
+      id: 1,
+      tenant: 1,
+      name: "Core".into(),
+      tier: Some(1),
+      hq: Some(Address {
+        city: "Bern".into(),
+        zip: Some(3000),
+        detail: Some(Detail {
+          code: "CH".into(),
+          weight: Some(9),
+        }),
+      }),
+    },
+    Org {
+      id: 2,
+      tenant: 1,
+      name: "Labs".into(),
+      tier: None,
+      hq: None,
+    },
+    Org {
+      id: 3,
+      tenant: 2, // hidden from tenant 1
+      name: "SecretOrg".into(),
+      tier: Some(1),
+      hq: None,
+    },
+  ];
+  let teams = vec![
+    Team {
+      id: 10,
+      tenant: 1,
+      name: "Alpha".into(),
+      org_id: Some(1),
+    },
+    Team {
+      id: 11,
+      tenant: 1,
+      name: "Beta".into(),
+      org_id: Some(2),
+    },
+    Team {
+      id: 12,
+      tenant: 1,
+      name: "HiddenOrgTeam".into(),
+      org_id: Some(3),
+    },
+    Team {
+      id: 13,
+      tenant: 2, // hidden from tenant 1
+      name: "ForeignTeam".into(),
+      org_id: Some(3),
+    },
+  ];
+  let groups = vec![
+    Group {
+      id: 100,
+      tenant: 1,
+      label: "rust".into(),
+    },
+    Group {
+      id: 101,
+      tenant: 1,
+      label: "sql".into(),
+    },
+    Group {
+      id: 102,
+      tenant: 2, // hidden from tenant 1
+      label: "secret".into(),
+    },
+  ];
+  let members = vec![
+    Member {
+      rank: Some(10),
+      team_id: Some(10),
+      group_ids: vec![100, 101],
+      parent_id: None,
+      partner_id: Some(2),
+      peer_ids: vec![2, 3],
+      ..Member::new(1, 1, "alice")
+    },
+    Member {
+      rank: Some(20),
+      team_id: Some(11),
+      group_ids: vec![100],
+      parent_id: Some(1),
+      partner_id: Some(1),
+      peer_ids: vec![1],
+      ..Member::new(2, 1, "bob")
+    },
+    Member {
+      rank: None,
+      team_id: None, // null FK
+      group_ids: vec![],
+      parent_id: Some(2),
+      partner_id: None,
+      peer_ids: vec![],
+      ..Member::new(3, 1, "carol")
+    },
+    Member {
+      rank: Some(5),
+      team_id: Some(999),   // dangling FK
+      group_ids: vec![102], // points only to hidden group
+      parent_id: None,
+      partner_id: None,
+      peer_ids: vec![],
+      ..Member::new(4, 1, "dave")
+    },
+    Member {
+      rank: Some(30),
+      team_id: Some(13), // guard-hidden target
+      group_ids: vec![101],
+      parent_id: None,
+      partner_id: None,
+      peer_ids: vec![],
+      ..Member::new(5, 1, "erin")
+    },
+    Member {
+      rank: Some(99),
+      team_id: Some(10),
+      group_ids: vec![100],
+      parent_id: None,
+      partner_id: None,
+      peer_ids: vec![],
+      ..Member::new(6, 2, "hidden-member")
+    },
+  ];
+  (orgs, teams, groups, members)
+}
+
+fn match_members(
+  filter: Filter<Member>,
+  orgs: &[Org],
+  teams: &[Team],
+  groups: &[Group],
+  members: &[Member],
+) -> Vec<i64> {
+  let settings = Settings::new();
+  let query = Gate::trusted(&settings)
+    .check(filter)
+    .unwrap()
+    .guard(&Viewer { tenant: 1 })
+    .unwrap();
+  let loaded = Loaded::new()
+    .with(orgs)
+    .with(teams)
+    .with(groups)
+    .with(members);
+  let matcher = query.matcher_with(&loaded).unwrap();
+  members
+    .iter()
+    .filter(|m| matcher.matches(*m))
+    .map(|m| m.id)
+    .collect()
+}
+
+#[test]
+fn relation_to_one_is_excludes_null_dangling_and_hidden() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  assert_eq!(
+    match_members(
+      Member::TEAM.is(Team::NAME.eq("Alpha".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+  // Target row 13 exists with name "ForeignTeam" but is hidden by Viewer { tenant: 1 }.
+  assert!(
+    match_members(
+      Member::TEAM.is(Team::NAME.eq("ForeignTeam".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    )
+    .is_empty()
+  );
+}
+
+#[test]
+fn relation_to_one_negation_vs_missing_union() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  let neg = !Member::TEAM.is(Team::NAME.eq("Alpha".into()));
+  let inside_neg = Member::TEAM.is(!Team::NAME.eq("Alpha".into()));
+  // Only member 2 has a visible team whose name is not "Alpha"; 3 (null), 4 (dangling), 5 (hidden) are excluded.
+  assert_eq!(match_members(neg, &orgs, &teams, &groups, &members), [2]);
+  assert_eq!(
+    match_members(inside_neg.clone(), &orgs, &teams, &groups, &members),
+    [2]
+  );
+  // Including missing/hidden targets requires explicitly disjoining `!is_found()`.
+  let or_missing = !Member::TEAM.is_found().or(inside_neg);
+  assert_eq!(
+    match_members(or_missing, &orgs, &teams, &groups, &members),
+    [2, 3, 4, 5]
+  );
+}
+
+#[test]
+fn relation_to_one_is_found_and_not_found() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  assert_eq!(
+    match_members(Member::TEAM.is_found(), &orgs, &teams, &groups, &members),
+    [1, 2]
+  );
+  assert_eq!(
+    match_members(!Member::TEAM.is_found(), &orgs, &teams, &groups, &members),
+    [3, 4, 5]
+  );
+}
+
+#[test]
+fn relation_to_many_quantifiers_one_to_many_and_many_to_many() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  let loaded = Loaded::new()
+    .with(&orgs)
+    .with(&teams)
+    .with(&groups)
+    .with(&members);
+  let settings = Settings::new();
+  let viewer = Viewer { tenant: 1 };
+  let team_ids = |f: Filter<Team>| -> Vec<i64> {
+    let q = Gate::trusted(&settings)
+      .check(f)
+      .unwrap()
+      .guard(&viewer)
+      .unwrap();
+    let m = q.matcher_with(&loaded).unwrap();
+    teams
+      .iter()
+      .filter(|t| m.matches(*t))
+      .map(|t| t.id)
+      .collect()
+  };
+  // 1:m Team -> Members (tenant 1 sees members 1 on team 10, 2 on team 11, none on team 12)
+  assert_eq!(team_ids(Team::MEMBERS.any(Member::RANK.ge(15))), [11]);
+  assert_eq!(team_ids(Team::MEMBERS.all(Member::RANK.ge(15))), [11, 12]);
+  assert_eq!(team_ids(Team::MEMBERS.none(Member::RANK.ge(15))), [10, 12]);
+  assert_eq!(team_ids(Team::MEMBERS.is_empty()), [12]);
+  assert_eq!(team_ids(Team::MEMBERS.count().eq(1)), [10, 11]);
+  assert_eq!(team_ids(Team::MEMBERS.count().eq(0)), [12]);
+
+  // m:n Member -> Groups (member 4's only group 102 is hidden by tenant guard!)
+  assert_eq!(
+    match_members(
+      Member::GROUPS.any(Group::LABEL.eq("rust".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1, 2]
+  );
+  assert_eq!(
+    match_members(
+      Member::GROUPS.all(Group::LABEL.eq("rust".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [2, 3, 4]
+  );
+  assert_eq!(
+    match_members(
+      Member::GROUPS.none(Group::LABEL.eq("sql".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [2, 3, 4]
+  );
+  assert_eq!(
+    match_members(Member::GROUPS.is_empty(), &orgs, &teams, &groups, &members),
+    [3, 4]
+  );
+  assert_eq!(
+    match_members(
+      Member::GROUPS.count().ge(2),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+
+  // Backref m:n Group -> Members (member 6 is tenant 2, excluded by guard)
+  let q = Gate::trusted(&settings)
+    .check(Group::MEMBERS.count().eq(2))
+    .unwrap()
+    .guard(&viewer)
+    .unwrap();
+  let m = q.matcher_with(&loaded).unwrap();
+  let g_ids: Vec<i64> = groups
+    .iter()
+    .filter(|g| m.matches(*g))
+    .map(|g| g.id)
+    .collect();
+  assert_eq!(g_ids, [100, 101]);
+}
+
+#[test]
+fn relation_multihop_chains_and_guards_at_every_hop() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  let loaded = Loaded::new()
+    .with(&orgs)
+    .with(&teams)
+    .with(&groups)
+    .with(&members);
+  let settings = Settings::new();
+  let viewer = Viewer { tenant: 1 };
+
+  // 2-hop to-one: Member -> Team -> Org
+  assert_eq!(
+    match_members(
+      Member::TEAM.is(Team::ORG.is(Org::NAME.eq("Core".into()))),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+
+  // 3-hop to-many: Org -> Team -> Member -> Group
+  let org_ids = |f: Filter<Org>| -> Vec<i64> {
+    let q = Gate::trusted(&settings)
+      .check(f)
+      .unwrap()
+      .guard(&viewer)
+      .unwrap();
+    let m = q.matcher_with(&loaded).unwrap();
+    orgs
+      .iter()
+      .filter(|o| m.matches(*o))
+      .map(|o| o.id)
+      .collect()
+  };
+  assert_eq!(
+    org_ids(Org::TEAMS.any(Team::MEMBERS.any(Member::GROUPS.any(Group::LABEL.eq("sql".into()))))),
+    [1]
+  );
+  assert_eq!(
+    org_ids(Org::TEAMS.any(Team::MEMBERS.all(Member::RANK.ge(20)))),
+    [2]
+  );
+  assert_eq!(
+    org_ids(Org::TEAMS.any(Team::MEMBERS.none(Member::GROUPS.any(Group::LABEL.eq("sql".into()))))),
+    [2]
+  );
+
+  // Relation -> composite -> nested composite -> scalar, and guard at Org blocks Team 12 -> Org 3.
+  let team_ids = |f: Filter<Team>| -> Vec<i64> {
+    let q = Gate::trusted(&settings)
+      .check(f)
+      .unwrap()
+      .guard(&viewer)
+      .unwrap();
+    let m = q.matcher_with(&loaded).unwrap();
+    teams
+      .iter()
+      .filter(|t| m.matches(*t))
+      .map(|t| t.id)
+      .collect()
+  };
+  assert_eq!(
+    team_ids(
+      Team::ORG.is(
+        Org::HQ
+          .then(Address::DETAIL)
+          .then(Detail::CODE)
+          .eq("CH".into())
+      )
+    ),
+    [10]
+  );
+  assert!(team_ids(Team::ORG.is(Org::NAME.eq("SecretOrg".into()))).is_empty());
+}
+
+#[test]
+fn self_relations_one_to_one_one_to_many_and_many_to_many() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  // Self 1:1 partner / partner_of
+  assert_eq!(
+    match_members(
+      Member::PARTNER.is(Member::NAME.eq("bob".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+  assert_eq!(
+    match_members(
+      Member::PARTNER_OF.is(Member::NAME.eq("alice".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [2]
+  );
+  assert_eq!(
+    match_members(
+      !Member::PARTNER.is_found(),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [3, 4, 5]
+  );
+
+  // Self 1:m parent / children (1-hop & 2-hop grandparent: carol -> bob -> alice)
+  assert_eq!(
+    match_members(
+      Member::PARENT.is(Member::PARENT.is(Member::NAME.eq("alice".into()))),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [3]
+  );
+  assert_eq!(
+    match_members(
+      Member::CHILDREN.any(Member::CHILDREN.any(Member::NAME.eq("carol".into()))),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+  assert_eq!(
+    match_members(
+      Member::CHILDREN.none(Filter::always()),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [3, 4, 5]
+  );
+
+  // Self m:n peers / peer_of
+  assert_eq!(
+    match_members(
+      Member::PEERS.any(Member::NAME.eq("carol".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+  assert_eq!(
+    match_members(
+      Member::PEER_OF.any(Member::NAME.eq("alice".into())),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [2, 3]
+  );
+}
+
+#[test]
+fn relation_compound_foreign_key_and_partial_null() {
+  let zones = [
+    Zone {
+      region: "eu".into(),
+      code: 1,
+      label: "west".into(),
+    },
+    Zone {
+      region: "eu".into(),
+      code: 2,
+      label: "east".into(),
+    },
+  ];
+  let nodes = [
+    Node {
+      id: 1,
+      zone_region: Some("eu".into()),
+      zone_code: Some(1),
+    },
+    Node {
+      id: 2,
+      zone_region: Some("eu".into()),
+      zone_code: None, // partial null
+    },
+    Node {
+      id: 3,
+      zone_region: None,
+      zone_code: Some(1), // partial null
+    },
+    Node {
+      id: 4,
+      zone_region: Some("eu".into()),
+      zone_code: Some(9), // mismatched second part
+    },
+  ];
+  let loaded = Loaded::new().with(&zones).with(&nodes);
+  let settings = Settings::new();
+  let run = |f: Filter<Node>| -> Vec<i64> {
+    let q = Gate::trusted(&settings).check(f).unwrap();
+    let m = q.matcher_with(&loaded).unwrap();
+    nodes
+      .iter()
+      .filter(|n| m.matches(*n))
+      .map(|n| n.id)
+      .collect()
+  };
+  assert_eq!(run(Node::ZONE.is(Zone::LABEL.eq("west".into()))), [1]);
+  assert_eq!(run(Node::ZONE.is_found()), [1]);
+  assert_eq!(run(!Node::ZONE.is_found()), [2, 3, 4]);
+}
+
+#[test]
+fn relation_quantifiers_with_scalar_and_nested_boolean_filters() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  let f = Member::RANK.is_present().and(
+    Member::TEAM
+      .is(Team::ORG.is(Org::TIER.is_null().or(Org::NAME.eq("Core".into()))))
+      .and(
+        Member::GROUPS.any(
+          Group::LABEL
+            .eq("rust".into())
+            .and(!Group::LABEL.eq("sql".into())),
+        ),
+      ),
+  );
+  assert_eq!(match_members(f, &orgs, &teams, &groups, &members), [1, 2]);
+
+  let only_non_null_tier = Member::TEAM.is(Team::ORG.is(Org::TIER.eq(1)));
+  assert_eq!(
+    match_members(only_non_null_tier, &orgs, &teams, &groups, &members),
+    [1]
+  );
+}
+
+#[test]
+fn relation_path_through_to_one_value_and_is_null() {
+  let (orgs, teams, groups, members) = relation_fixture();
+  let team_name = Member::TEAM.then(Team::NAME);
+  let org_tier = Member::TEAM.then(Team::ORG.then(Org::TIER));
+
+  assert_eq!(
+    match_members(
+      team_name.eq("Alpha".into()),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [1]
+  );
+  // Negated value test still requires a visible target.
+  assert_eq!(
+    match_members(
+      team_name.ne("Alpha".into()),
+      &orgs,
+      &teams,
+      &groups,
+      &members
+    ),
+    [2]
+  );
+  // Missing/dangling/hidden target counts as null for `is_null()`.
+  assert_eq!(
+    match_members(team_name.is_null(), &orgs, &teams, &groups, &members),
+    [3, 4, 5]
+  );
+  assert_eq!(
+    match_members(team_name.is_present(), &orgs, &teams, &groups, &members),
+    [1, 2]
+  );
+  // 2-hop nullable field: member 1 has tier=Some(1); member 2 has Org(2) with tier=None; 3/4/5 have no visible team.
+  assert_eq!(
+    match_members(org_tier.is_present(), &orgs, &teams, &groups, &members),
+    [1]
+  );
+  assert_eq!(
+    match_members(org_tier.is_null(), &orgs, &teams, &groups, &members),
+    [2, 3, 4, 5]
+  );
+}
+
+// ---- 7. Nested logical filters
+
+#[test]
+fn logical_conjunction_forms_agree() {
+  let rows = [1, 5, 10, 15, 20].map(|v| Item {
+    signed: v,
+    ..Item::base(v)
+  });
+  let by_and = match_items(Item::SIGNED.ge(5).and(Item::SIGNED.le(15)), &rows);
+  let by_all = match_items(
+    Filter::all([Item::SIGNED.ge(5), Item::SIGNED.le(15)]),
+    &rows,
+  );
+
+  let settings = Settings::new();
+  let chained_q = Gate::trusted(&settings)
+    .check(
+      Request::list()
+        .filter(Item::SIGNED.ge(5))
+        .filter(Item::SIGNED.le(15)),
+    )
+    .unwrap();
+  let chained = chained_q.matcher().unwrap();
+  let by_req: Vec<i64> = rows
+    .iter()
+    .filter(|r| chained.matches(*r))
+    .map(|r| r.id)
+    .collect();
+
+  let input = ItemFilter {
+    signed: Presence::Value(Ordered::default().with_ge(5).with_le(15)),
+    ..ItemFilter::default()
+  };
+  let by_input = match_client_items(&input, &rows);
+
+  assert_eq!(by_and, [5, 10, 15]);
+  assert_eq!(by_all, by_and);
+  assert_eq!(by_req, by_and);
+  assert_eq!(by_input, by_and);
+}
+
+#[test]
+fn logical_disjunction_forms_agree() {
+  let rows = [1, 5, 10, 15, 20].map(|v| Item {
+    signed: v,
+    ..Item::base(v)
+  });
+  let by_or = match_items(Item::SIGNED.eq(1).or(Item::SIGNED.eq(15)), &rows);
+  let by_any = match_items(
+    Filter::any([Item::SIGNED.eq(1), Item::SIGNED.eq(15)]),
+    &rows,
+  );
+  assert_eq!(by_or, [1, 15]);
+  assert_eq!(by_any, by_or);
+}
+
+#[test]
+fn logical_negation_double_and_triple_with_nulls() {
+  let rows = [
+    Item {
+      opt_num: Some(1),
+      ..Item::base(1)
+    },
+    Item {
+      opt_num: Some(2),
+      ..Item::base(2)
+    },
+    Item {
+      opt_num: None,
+      ..Item::base(3)
+    },
+  ];
+  let base = Item::OPT_NUM.eq(1);
+  assert_eq!(match_items(base.clone(), &rows), [1]);
+  assert_eq!(match_items(!base.clone(), &rows), [2]);
+  assert_eq!(match_items(!!base.clone(), &rows), [1]);
+  assert_eq!(match_items(!!!base, &rows), [2]);
+
+  assert_eq!(match_items(!Item::OPT_NUM.is_null(), &rows), [1, 2]);
+  assert_eq!(match_items(!!Item::OPT_NUM.is_null(), &rows), [3]);
+}
+
+#[test]
+fn logical_precedence_and_de_morgan_laws() {
+  let rows = [
+    Item {
+      signed: 1,
+      active: true,
+      opt_num: Some(1),
+      ..Item::base(1)
+    },
+    Item {
+      signed: 1,
+      active: false,
+      opt_num: Some(2),
+      ..Item::base(2)
+    },
+    Item {
+      signed: 2,
+      active: true,
+      opt_num: None,
+      ..Item::base(3)
+    },
+    Item {
+      signed: 2,
+      active: false,
+      opt_num: Some(1),
+      ..Item::base(4)
+    },
+  ];
+  let a = || Item::SIGNED.eq(1);
+  let b = || Item::ACTIVE.eq(true);
+  let c = || Item::OPT_NUM.eq(1);
+
+  // (a OR b) AND c  vs  a OR (b AND c)
+  assert_eq!(match_items(a().or(b()).and(c()), &rows), [1]);
+  assert_eq!(match_items(a().or(b().and(c())), &rows), [1, 2]);
+
+  // !(a AND b)  vs  (!a) AND b
+  assert_eq!(match_items(!(a().and(b())), &rows), [2, 3, 4]);
+  assert_eq!(match_items((!a()).and(b()), &rows), [3]);
+
+  // De Morgan laws hold identically even with nullable c.
+  assert_eq!(
+    match_items(!(b().or(c())), &rows),
+    match_items((!b()).and(!c()), &rows)
+  );
+  assert_eq!(
+    match_items(!(b().and(c())), &rows),
+    match_items((!b()).or(!c()), &rows)
+  );
+}
+
+#[test]
+fn logical_deep_and_wide_trees_respect_limits() {
+  let limits = Limits::untrusted()
+    .with(Limit::Depth, 4)
+    .with(Limit::Nodes, 12);
+  let settings = Settings::new().with_limits(limits);
+  let gate = Gate::untrusted(&settings);
+
+  // Nested alternation of AND/OR groups exceeds depth 4 cleanly without stack overflow.
+  let mut deep = Item::SIGNED.eq(1);
+  for i in 0..8u32 {
+    deep = if i.is_multiple_of(2) {
+      Filter::all([deep, Item::ACTIVE.eq(true)])
+    } else {
+      Filter::any([deep, Item::ACTIVE.eq(false)])
+    };
+  }
+  let err = gate.check(deep).unwrap_err();
+  assert!(
+    matches!(err, Rejection::Limit(l) if l.which() == Limit::Depth),
+    "{err:?}"
+  );
+
+  let ok_wide = Filter::any((0..6).map(|i| Item::SIGNED.eq(i)));
+  assert!(gate.check(ok_wide).is_ok());
+
+  let too_wide = Filter::any((0..20).map(|i| Item::SIGNED.eq(i)));
+  let err = gate.check(too_wide).unwrap_err();
+  assert!(
+    matches!(err, Rejection::Limit(l) if l.which() == Limit::Nodes),
+    "{err:?}"
+  );
 }
 
