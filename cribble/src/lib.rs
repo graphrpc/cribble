@@ -36,7 +36,7 @@ mod value;
 
 #[cfg(feature = "derive")]
 #[cfg_attr(docsrs, doc(cfg(feature = "derive")))]
-pub use cribble_derive::{Composite, Entity, FilterInput, Scalar};
+pub use cribble_derive::{Composite, Entity, FilterInput, OrderInput, Scalar};
 pub use cribble_model::{NullPlace, PolicyWord};
 pub use enums::EnumMeta;
 pub use holds::{DecimalForm, FlagsForm, Holds, HoldsForm, IntegerForm, Length};

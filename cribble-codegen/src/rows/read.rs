@@ -56,6 +56,7 @@ const ENTITY: Place = Place {
     "join",
     "key",
     "name",
+    "order",
     "ref",
     "revision",
     "unguarded",
@@ -160,6 +161,7 @@ struct OnType {
   revision: u32,
   context: Option<Type>,
   filter: Option<Type>,
+  order: Option<Type>,
   key: Option<Named>,
   unique: Vec<Named>,
   range: Option<Named>,
@@ -335,6 +337,7 @@ impl OnType {
       revision: 0,
       context: None,
       filter: None,
+      order: None,
       key: None,
       unique: vec![],
       range: None,
@@ -354,6 +357,7 @@ impl OnType {
         }
         "context" => self.context = Some(value(meta, "context = Viewer")?),
         "filter" => self.filter = Some(value(meta, "filter = IssueFilter")?),
+        "order" => self.order = Some(value(meta, "order = IssueOrder")?),
         "key" => self.key = Some(named(meta, "key", "key(project_id, no)")?),
         "unique" => {
           let of = named(meta, "unique", "unique(project_id, title)")?;
@@ -793,6 +797,7 @@ impl Rows<'_> {
         .at("fields")
         .map(|_| format_ident!("{}Fields", self.input.ident)),
       filter: self.on.filter.clone(),
+      order: self.on.order.clone(),
       context: self.on.context.clone(),
       asked: asked.unwrap_or(ident),
       key: key.unwrap_or(ident),

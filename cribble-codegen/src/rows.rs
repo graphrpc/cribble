@@ -30,6 +30,8 @@ struct RowParts {
   beside: Option<Ident>,
   /// The filter type named by `filter = ..`, if any.
   filter: Option<Type>,
+  /// The order type named by `order = ..`, if any.
+  order: Option<Type>,
   /// What the guards of its references are made from: `Inside`'s type.
   context: Option<Type>,
   /// Where the word stands that says whether a guard is needed, or what may be asked.
@@ -124,6 +126,7 @@ pub fn members(model: &Model, options: &Options) -> Result<Items, CodegenError> 
       .map(|name| rust(of, "the name of a type", name))
       .transpose()?,
     filter: None,
+    order: None,
     context,
     asked: Span::call_site(),
     key: Span::call_site(),
@@ -337,6 +340,7 @@ fn write(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
     _ => entity(model, parts, cribble),
   };
   let filterable = filterable(parts, cribble);
+  let sortable = sortable(parts, cribble);
   let (ty, at) = (&parts.head.path, pointing(parts.asked));
   let (near, here) = (placed(cribble, at), placed(ty, at));
   let checked = quote_spanned!(at=> #near::Meta::check::<#here>());
@@ -353,9 +357,24 @@ fn write(model: &Model, parts: &RowParts, cribble: &Path) -> TokenStream {
       #members
       #sort
       #filterable
+      #sortable
       const _: () = #checked;
     };
   }
+}
+
+/// `order = O`: `Sortable` for an entity, at the type's defaults where `Entity` stands.
+fn sortable(parts: &RowParts, cribble: &Path) -> Option<TokenStream> {
+  let order = parts.order.clone()?;
+  let of = &parts.head.path;
+  let at = pointing(order.span());
+  let (near, here) = (placed(cribble, at), placed(of, at));
+  Some(quote_spanned! {at=>
+    #[automatically_derived]
+    impl #near::Sortable for #here {
+      type Order = #order;
+    }
+  })
 }
 
 /// `filter = F`: `Filterable<M>` for every memory `M`, at the type's defaults where `Members` stands.
