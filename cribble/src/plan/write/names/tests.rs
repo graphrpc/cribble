@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-  Entity, FieldRef, Gate, Request, Settings, Verdict,
+  Entity, FieldRef, Filter, Gate, Request, Settings, Verdict,
   fixture::entities::*,
   plan::{Plan, world::*},
 };
@@ -316,4 +316,34 @@ fn a_member_that_follows_from_too_much_is_refused() {
     [mark(most, all), mark(more, all), mark(more, None)],
     [true, false, true]
   );
+}
+
+/// They are the server's own words, whoever has checked the query.
+#[test]
+fn what_the_server_adds_to_a_query_is_asked_of_nobody() {
+  let settings = Settings::new();
+  let (all, tenant) = (But::default(), 1);
+  let gate = Gate::untrusted(&settings).with_policy(&all);
+  let asked = Issue::PARTS.none(Issue::NO.eq(1));
+  let query = gate.check(asked).unwrap();
+  let query = query.guard(&Viewer { tenant }).unwrap();
+  assert!(!all.asked.take().is_empty());
+  // each names something that is restricted
+  let hidden = || Issue::PROJECT.then(Project::TENANT).is_null();
+  let query = query.narrow(hidden()).unwrap();
+  let parent = Desk {
+    mark: 1,
+    ..Desk::default()
+  };
+  let condition = query.relations().next().unwrap();
+  query.replace(&condition, hidden()).unwrap();
+  query
+    .nested::<Issue>(&condition)
+    .and_then(|nested| nested.narrow(hidden()))
+    .unwrap();
+  let users = Gate::untrusted(&settings).with_policy(&all);
+  let users = users.check(Filter::<User>::always()).unwrap();
+  all.asked.take();
+  users.under(Desk::MARKED, &parent).unwrap();
+  assert_eq!(all.asked.take(), [])
 }

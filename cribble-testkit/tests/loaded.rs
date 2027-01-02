@@ -5,6 +5,10 @@
 //! case_rows_of_one_thread: E0277, "cannot be shared between threads safely"
 //! case_rows_of_no_entity: E0277, "Entity"
 //! case_no_guard: E0599, "no method named `matcher_with`"
+//! case_a_relation_to_another_entity: E0308, "expected `Link<Issue, Issue, Many>`, found `Link<Issue, Topic, Many>`"
+//! case_a_parent_of_another_type: E0271, "`<Issue as Row>::Of == Topic`"
+//! case_a_relation_to_one: E0308, "expected `Link<Topic, Issue, Many>`, found `Link<Topic, Issue, One>`"
+//! case_a_condition_that_outlives_its_query: E0505, "cannot move out of `query` because it is borrowed"
 #![allow(unexpected_cfgs)]
 
 use cribble::{guard::*, ops, path::*, *};
@@ -262,6 +266,99 @@ fn a_matcher_needs_the_rows_and_not_their_list() {
   let count = || issues.iter().filter(|row| of.matches(*row)).count();
   let there = thread::scope(|on| on.spawn(count).join());
   assert_eq!(there.unwrap(), 2)
+}
+
+/// What a part of a query is made into, in the query's memory.
+fn parts<A: Allocator + Clone + Debug>(
+  a: A,
+  (topics, issues): &([Topic; 2], [Issue; 3]),
+) -> Result<impl Debug, Rejection> {
+  let settings = Settings::new();
+  let named = Issue::TOPICS.within(a.clone());
+  let asked = named.none(Topic::NAME.within(a.clone()).eq(HELP));
+  let asked = asked.and(Issue::ID.within(a.clone()).gt(0));
+  let query = Gate::trusted(&settings).check(asked)?;
+  let query = query.guard(&Viewer { team: 7 })?;
+  let Some(condition) = query.relations().next() else {
+    panic!("it has one")
+  };
+  let nested = query.nested::<Topic>(&condition)?;
+  let nested = nested.under(Issue::TOPICS, &issues[0])?;
+  let found = nested.matcher()?;
+  let found = topics.each_ref().map(|row| found.matches(row));
+  let ids = Issue::ID.within(a.clone()).is_in([1, 5]);
+  let query = query.replace(&condition, ids)?;
+  let query = query.under(Topic::ISSUES, &topics[1])?;
+  let of = query.matcher()?;
+  Ok((found, issues.each_ref().map(|row| of.matches(row))))
+}
+
+#[test]
+fn a_part_of_a_query_lies_in_its_memory_or_is_not_made() {
+  let rows = rows();
+  // the second topic is hidden, and the first issue is among those that were found
+  let want = "Ok(([false, false], [false, true, false]))";
+  let arena = Arena::new(1 << 16);
+  assert_eq!(beside(|| parts(&arena, &rows)), want);
+  assert_eq!(format!("{:?}", parts(Global, &rows)), want);
+  let there = whole_or_out_of_memory(|memory| beside(|| parts(memory, &rows)));
+  let heap = whole_or_out_of_heap(|| parts(Global, &rows));
+  assert!(there > 40 && heap > 40, "{there} {heap}")
+}
+
+/// To look for a condition takes none.
+#[test]
+fn the_conditions_of_a_query_ask_for_no_memory() {
+  let settings = Settings::new();
+  let query = Gate::trusted(&settings).check(asked(Global)).unwrap();
+  let query = query.guard(&Viewer { team: 7 }).unwrap();
+  let memory = Metered::granting_all();
+  let names = || query.relations().filter(|one| one.name() == "topics");
+  assert_eq!(Heap::metered(&memory, || names().count()), 2);
+  assert_eq!(memory.asked(), 0)
+}
+
+fn listed(topic: &Topic) -> Result<Checked<Issue, NeedsGuard<Viewer>>, Rejection> {
+  let query = Gate::trusted(&Settings::new()).check(Filter::<Issue>::always())?;
+  query.under(Topic::ISSUES, topic)
+}
+
+#[test]
+fn a_parent_has_its_own_list() {
+  let (topics, issues) = rows();
+  let query = listed(&topics[0]).unwrap();
+  let query = query.guard(&Viewer { team: 7 }).unwrap();
+  let of = query.matcher().unwrap();
+  assert_eq!(
+    issues.each_ref().map(|row| of.matches(row)),
+    [true, false, false]
+  )
+}
+
+#[cfg(case_a_relation_to_another_entity)]
+fn wrong(query: Checked<Issue>, issue: &Issue) -> Result<Checked<Issue>, Rejection> {
+  query.under(Issue::TOPICS, issue)
+}
+
+#[cfg(case_a_parent_of_another_type)]
+fn wrong(query: Checked<Issue>, issue: &Issue) -> Result<Checked<Issue>, Rejection> {
+  query.under(Topic::ISSUES, issue)
+}
+
+#[cfg(case_a_relation_to_one)]
+fn wrong(
+  query: Checked<Issue>,
+  link: Link<Topic, Issue, One>,
+  topic: &Topic,
+) -> Result<Checked<Issue>, Rejection> {
+  query.under(link, topic)
+}
+
+#[cfg(case_a_condition_that_outlives_its_query)]
+fn wrong(query: Checked<Issue>) -> Option<&'static str> {
+  let condition = query.relations().next();
+  drop(query);
+  condition.map(|one| one.name())
 }
 
 #[cfg(case_a_matcher_that_outlives_its_rows)]

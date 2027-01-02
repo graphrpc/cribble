@@ -679,6 +679,26 @@ fn targets_of_a_relation_whose_sides_differ_are_refused() {
   assert!(matches!(nears[0].cell(0), Cell::Value(_)) && reads.load(Relaxed) == 1)
 }
 
+/// A path by hand can have the number of another relation: then the keys are those of other rows.
+#[test]
+fn targets_are_rows_of_the_entity_that_is_asked_for() {
+  use crate::{Link, Many, pair, rejection::NotThisEntityRejection};
+  const NAMED: Link<Issue, Label, Many> =
+    Link::join(6, "named", &[pair(Issue::TITLE, Label::NAME)]);
+  let rows = [Issue {
+    title: Some("a".into()),
+    ..Issue::default()
+  }];
+  for rows in [&rows[..], &[]] {
+    let why = NotThisEntityRejection::new(Meta::of::<User>(), Meta::of::<Label>());
+    assert_eq!(
+      Request::targets(NAMED, rows).asked.err(),
+      Some(Rejection::NotThisEntity(why))
+    );
+    assert!(Request::targets(Issue::NAMED, rows).asked.is_ok())
+  }
+}
+
 /// Elements that have a name or none.
 mod sizes {
   use crate::{fixture::entities::*, guard::*, path::*, *};

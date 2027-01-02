@@ -20,7 +20,15 @@ pub(crate) struct Case {
 
 impl Case {
   pub(crate) fn new(of: &'static Meta, dice: &mut Dice) -> Self {
-    let raw: crate::filter::RawFilter = some(of, dice, 3);
+    Self::made(some(of, dice, 3))
+  }
+
+  /// The same for a condition by hand.
+  pub(crate) fn of<E>(filter: Filter<E>) -> Self {
+    Self::made(filter.into_raw())
+  }
+
+  fn made(raw: crate::filter::RawFilter) -> Self {
     let (nodes, operands, bytes) = raw.clone().into_made().unwrap().into_parts();
     Self {
       raw,
@@ -313,7 +321,7 @@ impl World {
 
   /// The rows behind a relation that whoever asks may see: one for each element of a list that names
   /// it, and on the way back each holder once.
-  fn there<'a>(&'a self, of: &'static Meta, here: Cell<'a>, n: u16) -> Vec<&'a dyn Row> {
+  pub(crate) fn there<'a>(&'a self, of: &'static Meta, here: Cell<'a>, n: u16) -> Vec<&'a dyn Row> {
     let raw: &RawLink = &of.relations()[usize::from(n)];
     let (far, way) = (raw.far(), raw.way().iter().collect::<Vec<_>>());
     let met = |holder: Cell<'_>, target: Cell<'_>| {
@@ -486,6 +494,32 @@ impl World {
     }
   }
 
+  /// Whether a row meets a tree, but that the node at one place, which stands in no scope, says this.
+  pub(crate) fn holds_but(
+    &self,
+    (plan, tree): (&Plan, &Tree),
+    at: usize,
+    (place, says): (usize, bool),
+    row: &dyn Row,
+  ) -> bool {
+    if at == place {
+      return says;
+    }
+    let nodes = tree.nodes();
+    let (mut next, end) = (at + 1, at + 1 + nodes[at].len() as usize);
+    let inside = core::iter::from_fn(|| {
+      let one = (next < end).then_some(next)?;
+      next += 1 + nodes[one].len() as usize;
+      Some(one)
+    });
+    let mut inside = inside.map(|at| self.holds_but((plan, tree), at, (place, says), row));
+    match &nodes[at] {
+      Node::And(_) => inside.all(|holds| holds),
+      Node::Or(_) => inside.any(|holds| holds),
+      _ => self.holds(plan, tree, at, Cell::Row(row), true),
+    }
+  }
+
   /// Whether the node at that place holds, as a plan has it. A guard's own rows are taken as they
   /// are.
   pub(crate) fn holds(
@@ -614,6 +648,26 @@ impl World {
         }
       }
     }
+  }
+}
+
+/// Each group has two members or more, and no constant among them.
+pub(crate) fn neat(tree: &Tree) {
+  let nodes = tree.nodes();
+  for (at, node) in nodes.iter().enumerate() {
+    if !matches!(node, Node::And(_) | Node::Or(_)) {
+      continue;
+    }
+    let (mut next, mut n) = (at + 1, 0);
+    while next <= at + node.len() as usize {
+      assert!(
+        !matches!(nodes[next], Node::Always | Node::Never),
+        "{tree:#?}"
+      );
+      next += 1 + nodes[next].len() as usize;
+      n += 1
+    }
+    assert!(n > 1 && next == at + 1 + node.len() as usize, "{tree:#?}")
   }
 }
 
