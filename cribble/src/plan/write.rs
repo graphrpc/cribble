@@ -27,6 +27,15 @@ mod whole;
 use names::Names;
 pub(super) use names::{ask_keys, ask_ways};
 
+/// Where a condition stands in the filter that gets it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Spot {
+  /// Whether it is turned round there. Then a row for which it says nothing would be lost.
+  pub(super) negated: bool,
+  /// How many groups are around it.
+  pub(super) groups: usize,
+}
+
 /// What a condition can name: the members of a row or of an element, the element itself, or how
 /// many there are.
 #[derive(Clone, Copy)]
@@ -169,6 +178,9 @@ struct Walk<'a, A: Allocator> {
   next: Vec<u32, A>,
   /// The groups that are open.
   groups: usize,
+  /// Whether nothing that is written here may be null. Inside a collection or a relation it may:
+  /// those have two answers.
+  whole: bool,
   // the most of both so far
   depth: usize,
   scopes: usize,
@@ -197,6 +209,18 @@ impl<A: Allocator + Clone> Tree<A> {
   ///
   /// `policy`: who is asked of each name in it, if anybody is.
   pub(super) fn write(
+    of: &'static Meta,
+    filter: Made<A>,
+    links: &mut Vec<Reach, A>,
+    policy: Option<&dyn Policy>,
+    limits: &Limits,
+  ) -> Result<(Self, Cost), Rejection> {
+    Self::write_at(Spot::default(), of, filter, links, policy, limits)
+  }
+
+  /// The same for one that gets a place in another.
+  pub(super) fn write_at(
+    spot: Spot,
     of: &'static Meta,
     filter: Made<A>,
     links: &mut Vec<Reach, A>,
@@ -233,11 +257,12 @@ impl<A: Allocator + Clone> Tree<A> {
       links,
       out: Self::empty_in(alloc.clone()),
       next: Vec::new_in(alloc),
-      groups: 0,
+      groups: spot.groups,
+      whole: spot.negated,
       depth: 0,
       scopes: 0,
     };
-    let one = walk.node(last, &Here::row(of), false)?;
+    let one = walk.node(last, &Here::row(of), spot.negated)?;
     walk.settle(one)?;
     let cost = cost
       .with_depth(walk.depth as u32)
@@ -280,6 +305,15 @@ impl<A: Allocator + Clone> Walk<'_, A> {
       Fault::Unfolded(ask) => Rejection::Unfolded(UnfoldedRejection::new(field, ask)),
       Fault::Unknown => Rejection::Unknown(UnknownRejection::new(field)),
     })
+  }
+
+  /// Refuses what can be null, where a row would be lost by it. It is asked of what was said, before
+  /// an operand decides it: what folds away says nothing of its nulls.
+  fn hold_null(&self, can_be: bool, field: FieldPath) -> Result<(), Rejection> {
+    match self.whole && can_be {
+      true => Err(Rejection::NullUnderNot(NullUnderNotRejection::new(field))),
+      false => Ok(()),
+    }
   }
 
   /// Writes the one answer that every row has, where something has to stand.
@@ -367,7 +401,9 @@ impl<A: Allocator + Clone> Walk<'_, A> {
     self.scopes = self.scopes.max(open);
     self.out.nodes.give(head)?;
     self.names.enter(field)?;
+    let whole = mem::replace(&mut self.whole, false);
     let one = inside(self)?;
+    self.whole = whole;
     self.settle(one)?;
     self.names.leave();
     self.out.fill(at);
@@ -430,7 +466,10 @@ impl<A: Allocator + Clone> Walk<'_, A> {
     neg: bool,
     inside: Option<usize>,
   ) -> Result<Option<bool>, Rejection> {
-    if let Some((head, rest)) = beyond(at) {
+    let further = beyond(at);
+    let can_be = by == Quant::Is || (by != Quant::Found && further.is_some());
+    self.hold_null(can_be, here.path(at))?;
+    if let Some((head, rest)) = further {
       // whether a row is there has two answers, and the first reference has the sign
       let (hop, neg) = match by {
         Quant::Found => ((Quant::Any, neg, true), false),
@@ -460,6 +499,7 @@ impl<A: Allocator + Clone> Walk<'_, A> {
     if !is_list || matches!(by, Quant::Is | Quant::Found) {
       return Err(here.unknown(at));
     }
+    self.hold_null(field.nullable, field.path)?;
     let there = match by {
       Quant::Count => Here::count(field.path),
       _ => Here::element(field),
@@ -506,6 +546,7 @@ impl<A: Allocator + Clone> Walk<'_, A> {
     neg: bool,
   ) -> Result<Option<bool>, Rejection> {
     if let Some((head, rest)) = beyond(at) {
+      self.hold_null(said.op() != Op::Null, here.path(at))?;
       // whether a null is there has two answers: a visible row has a value there, or none has
       let (hop, neg) = match said.op() {
         Op::Null => ((Quant::Any, !neg, true), true),
@@ -522,6 +563,7 @@ impl<A: Allocator + Clone> Walk<'_, A> {
     if !at.is_empty() && !matches!(field.meta.list(), ListKind::No) {
       return Err(Rejection::NotOne(NotOneRejection::new(field.path)));
     }
+    self.hold_null(field.nullable, field.path)?;
     match (field.meta.kind(), field.meta.inside()) {
       (Some(kind), None) => {
         let declared = match field.meta.holds().form() {
