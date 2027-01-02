@@ -222,7 +222,7 @@ fn a_model_gives_the_items_of_the_derive() {
   let same =
     |derived: TokenStream, model: &Model, options: &Options, expected_diffs: &[(&str, &str)]| {
       let model = members(model, options).unwrap();
-      holds_items(&model, ":: cribble ::");
+      holds_items(&model, "::cribble");
       let mut from_model = TokenStream::from(model).to_string();
       for (model_only, derived_form) in expected_diffs {
         assert!(
@@ -334,8 +334,8 @@ fn a_model_gives_the_items_of_the_derive() {
     &options,
     &[
       (
-        ":: cribble :: Link < Issue , Project , :: cribble :: One >",
-        ":: cribble :: LinkBy < Issue , Project , i64 >",
+        ":: cribble :: __private :: Link < Issue , Project , :: cribble :: __private :: One >",
+        ":: cribble :: __private :: LinkBy < Issue , Project , i64 >",
       ),
       ("natural :: < i64 >", "natural"),
       ("natural_each :: < i64 >", "natural_each"),
@@ -434,7 +434,7 @@ fn a_reference_through_a_composite_leads_to_its_holder() {
   );
   let text = text.to_string();
   assert!(
-    text.contains("Link < Country , User , :: cribble :: Many >"),
+    text.contains("Link < Country , User , :: cribble :: __private :: Many >"),
     "{text}"
   );
   assert!(
@@ -465,7 +465,7 @@ fn a_generator_says_where_cribble_and_the_type_are() {
     ])
     .with_relations(vec![label]);
   let items = members(&model, &options).unwrap();
-  holds_items(&items, "crate :: kept :: cribble ::");
+  holds_items(&items, "crate::kept::cribble");
   assert_eq!(items.types(), ["IssueFields"]);
   assert_eq!(items.constants(), ["ID", "NAMED", "LABEL_IDS", "LABELS"]);
   let text = TokenStream::from(items).to_string();
@@ -477,7 +477,7 @@ fn a_generator_says_where_cribble_and_the_type_are() {
     "natural :: < String > (self . named ())",
     "natural_each :: < String > (self . named () , __f)",
     "natural :: < i64 > (& self . id)",
-    "Link < crate :: rows :: Row , crate :: rows :: Label , crate :: kept :: cribble :: Many >",
+    "Link < crate :: rows :: Row , crate :: rows :: Label , crate :: kept :: cribble :: __private :: Many >",
     "held (0 , \"labels\" , IssueFields :: LABEL_IDS)",
     "for crate :: rows :: Row {",
   ] {
@@ -601,7 +601,7 @@ fn filter_word_writes_filterable_for_every_memory() {
   .to_string();
   assert!(
     plain.contains(
-      "impl < __M : :: core :: alloc :: Allocator > :: cribble :: Filterable < __M > for Issue { type Filter = IssueFilter ; }"
+      "impl < __M : :: core :: alloc :: Allocator > :: cribble :: __private :: Filterable < __M > for Issue { type Filter = IssueFilter ; }"
     ),
     "{plain}"
   );
@@ -614,7 +614,7 @@ fn filter_word_writes_filterable_for_every_memory() {
   .to_string();
   assert!(
     alloc_composite.contains(
-      "impl < __M : :: core :: alloc :: Allocator > :: cribble :: Filterable < __M > for Place { type Filter = PlaceFilter < __M > ; }"
+      "impl < __M : :: core :: alloc :: Allocator > :: cribble :: __private :: Filterable < __M > for Place { type Filter = PlaceFilter < __M > ; }"
     ),
     "{alloc_composite}"
   );
@@ -627,7 +627,7 @@ fn filter_word_writes_filterable_for_every_memory() {
   .to_string();
   assert!(
     avoids.contains(
-      "impl < __M0 : :: core :: alloc :: Allocator > :: cribble :: Filterable < __M0 > for Place { type Filter = __M < __M0 > ; }"
+      "impl < __M0 : :: core :: alloc :: Allocator > :: cribble :: __private :: Filterable < __M0 > for Place { type Filter = __M < __M0 > ; }"
     ),
     "{avoids}"
   );
@@ -641,7 +641,7 @@ fn filter_word_writes_filterable_for_every_memory() {
   .to_string();
   assert!(
     avoids_raw_and_crate.contains(
-      "impl < __M0 : :: core :: alloc :: Allocator > __M :: cribble :: Filterable < __M0 > for Place { type Filter = PlaceFilter < r#__M , __M0 > ; }"
+      "impl < __M0 : :: core :: alloc :: Allocator > __M :: cribble :: __private :: Filterable < __M0 > for Place { type Filter = PlaceFilter < r#__M , __M0 > ; }"
     ),
     "{avoids_raw_and_crate}"
   );
@@ -663,7 +663,8 @@ fn filter_word_writes_filterable_for_every_memory() {
     entity_of("#[cribble(unguarded, order = IssueOrder)] struct Issue { #[cribble(key)] id: i64 }")
       .to_string();
   assert!(
-    with_order.contains("impl :: cribble :: Sortable for Issue { type Order = IssueOrder ; }"),
+    with_order
+      .contains("impl :: cribble :: __private :: Sortable for Issue { type Order = IssueOrder ; }"),
     "{with_order}"
   );
 

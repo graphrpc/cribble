@@ -1090,7 +1090,8 @@ fn model_codegen_checks_field_types_and_relation_cardinality() {
     )]);
   let emitted_many = TokenStream::from(members(&rel_many, &Options::new()).unwrap()).to_string();
   assert!(
-    emitted_many.contains("Link < rows :: Order , rows :: User , :: cribble :: Many >"),
+    emitted_many
+      .contains("Link < rows :: Order , rows :: User , :: cribble :: __private :: Many >"),
     "{emitted_many}"
   );
 
@@ -1107,7 +1108,7 @@ fn model_codegen_checks_field_types_and_relation_cardinality() {
     )]);
   let emitted_one = TokenStream::from(members(&rel_one, &Options::new()).unwrap()).to_string();
   assert!(
-    emitted_one.contains("Link < rows :: Order , rows :: User , :: cribble :: One >"),
+    emitted_one.contains("Link < rows :: Order , rows :: User , :: cribble :: __private :: One >"),
     "{emitted_one}"
   );
 }

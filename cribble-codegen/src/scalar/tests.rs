@@ -236,7 +236,7 @@ fn a_model_gives_the_items_of_the_derive() {
   let options = Options::new();
   let same = |source: &str, model: Result<Items, CodegenError>| {
     let (derived, model) = (items(source), model.unwrap());
-    holds_items(&model, ":: cribble ::");
+    holds_items(&model, "::cribble");
     assert_eq!(derived.to_string(), TokenStream::from(model).to_string());
   };
   same(
@@ -288,14 +288,14 @@ fn a_generator_says_where_cribble_and_the_type_are() {
     .with_private(true);
   let state = EnumModel::new("State", "crate::rows", vec![EnumValue::new("Todo")]);
   let items = scalar_enum(&state, &options).unwrap();
-  holds_items(&items, "crate :: kept :: cribble ::");
+  holds_items(&items, "crate::kept::cribble");
   assert!(items.constants().is_empty());
   let text = TokenStream::from(items).to_string();
   assert!(text.contains("for crate :: rows :: State"), "{text}");
   let flags = vec![Flag::new("READ", 1), Flag::new("WRITE", 2)];
   let rights = NewtypeModel::new("Rights", "", "u32").with_flags(flags);
   let items = scalar_newtype(&rights, &options).unwrap();
-  holds_items(&items, "crate :: kept :: cribble ::");
+  holds_items(&items, "crate::kept::cribble");
   assert_eq!(items.constants(), ["READ", "WRITE"]);
   let text = TokenStream::from(items).to_string();
   assert!(text.contains("pub (crate) const READ"), "{text}");

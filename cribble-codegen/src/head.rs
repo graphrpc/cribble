@@ -12,6 +12,9 @@ use syn::{
   parse_quote, parse_quote_spanned, parse2,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Reads one text of a model as Rust.
 pub(crate) fn rust<T: Parse>(
   definition: &str,
