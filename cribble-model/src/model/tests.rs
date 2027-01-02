@@ -100,7 +100,9 @@ fn a_wrong_model_is_told_by_name() {
     wrong(&|m| m.members[1].derived = vec!["title".into()])
       .starts_with("`Issue.title` is derived from `title`")
   );
-  let path = |p: &[&str]| wrong(&|m| m.sort_by = vec![p.iter().map(|s| (*s).to_owned()).collect()]);
+  let path = |p: &[&str]| {
+    wrong(&|m| m.sort_by = vec![SortBy::new(p.iter().map(|s| (*s).to_owned()).collect())])
+  };
   let why = "such a path has 2 to 8 steps, and starts at a composite or at a relation to one";
   assert_eq!(
     path(&["project"]),
@@ -162,7 +164,8 @@ fn a_name_that_belongs_to_another_definition_is_a_name_too() {
     }),
     empty
   );
-  assert_eq!(wrong(&|m| m.sort_by[0][1] = String::new()), empty);
+  assert_eq!(wrong(&|m| m.sort_by[0].steps[1] = String::new()), empty);
+  assert_eq!(wrong(&|m| m.sort_by[0].name = Some(String::new())), empty);
   assert_eq!(
     wrong(&|m| m.relations[0].to = "a\u{0}b".into()),
     "`Issue`: \"a\\0b\" is no name: a name is not empty and has no control character"

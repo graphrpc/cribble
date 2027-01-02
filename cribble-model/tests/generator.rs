@@ -4,6 +4,11 @@
 //! case_options_by_a_literal: E0451
 //! case_filter_model_by_a_literal: E0451
 //! case_filter_field_by_a_literal: E0451
+//! case_order_model_by_a_literal: E0451
+//! case_order_variant_by_a_literal: E0451
+//! case_order_field_by_a_literal: E0451
+//! case_order_step_by_a_literal: E0451
+//! case_sort_by_by_a_literal: E0451
 //! case_every_sort_is_known: E0004
 //! case_every_reason_is_known: E0004
 //! case_every_filter_field_kind_is_known: E0004
@@ -56,6 +61,46 @@ fn literal(f: FilterField) -> FilterField {
   }
 }
 
+#[cfg(case_order_model_by_a_literal)]
+fn literal(m: OrderModel) -> OrderModel {
+  OrderModel {
+    name: String::new(),
+    ..m
+  }
+}
+
+#[cfg(case_order_variant_by_a_literal)]
+fn literal(v: OrderVariant) -> OrderVariant {
+  OrderVariant {
+    rust: String::new(),
+    ..v
+  }
+}
+
+#[cfg(case_order_field_by_a_literal)]
+fn literal(f: OrderField) -> OrderField {
+  OrderField {
+    rust: String::new(),
+    ..f
+  }
+}
+
+#[cfg(case_order_step_by_a_literal)]
+fn literal(s: OrderStep) -> OrderStep {
+  OrderStep {
+    on: String::new(),
+    ..s
+  }
+}
+
+#[cfg(case_sort_by_by_a_literal)]
+fn literal(s: SortBy) -> SortBy {
+  SortBy {
+    steps: Vec::new(),
+    ..s
+  }
+}
+
 #[cfg(case_a_member_by_a_literal)]
 fn literal(m: Member) -> Member {
   Member { max: Some(1), ..m }
@@ -100,6 +145,12 @@ fn a_generator_makes_a_model_and_asks_for_its_names() {
   assert_eq!(kind(filter.fields()[0].kind()), "group");
   assert_eq!(kind(filter.fields()[3].kind()), "member");
   assert_eq!(filter.skipped().len(), 1);
+  let order = order_model(&issue, &options, []).unwrap().unwrap();
+  assert_eq!(order.name(), "IssueOrder");
+  assert_eq!(order.variants().len(), 1);
+  assert_eq!(order.variants()[0].name(), "title");
+  assert_eq!(order.variants()[0].rust(), "Title");
+  assert_eq!(order.fields().len(), 3);
   let issue = issue.with_member(Member::new("title", "i64"));
   assert!(why(&issue.check().unwrap_err()));
 }
