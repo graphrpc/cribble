@@ -257,6 +257,53 @@ impl<A: Allocator + Clone> KeyList<A> {
     })
   }
 
+  /// The keys to which a relation leads from these rows: each once, and none that has a null in it.
+  pub(crate) fn behind<'a>(
+    reach: &Reach,
+    rows: impl Iterator<Item = &'a (dyn Row + 'a)>,
+    alloc: A,
+  ) -> Result<Self, Rejection> {
+    let (here, there) = reach.paired()?;
+    let mut list = Self::new(reach.far(), there.members(), alloc.clone())?;
+    let (mut at, mut done) = (Vec::new_in(alloc), Ok(()));
+    let (mut most, mut wide) = (64, 64 << 10);
+    for row in rows {
+      let mut one = |cell: Cell<'_>| {
+        done = list.add(|list| {
+          for (at, below) in here.members().zip(here.below()) {
+            if !spread(reach.from(), at, cell.at(below), list, Sum::Once)? {
+              return Ok(false);
+            }
+          }
+          Ok(true)
+        });
+        // many rows may name one: the list has at most twice the different keys, and a few, and
+        // twice their bytes
+        if done.is_ok() && (list.len() > most || list.bytes > wide) {
+          done = list.once(&mut at);
+          (most, wide) = (most.max(2 * list.len()), wide.max(2 * list.bytes))
+        }
+        done.is_err()
+      };
+      match here.list() {
+        None => {
+          one(Cell::Row(row));
+        }
+        Some(at) => {
+          Cell::Row(row).each(at, &mut one);
+        }
+      }
+      done?
+    }
+    list.once(&mut at)?;
+    Ok(list)
+  }
+
+  /// The members, and the values, a part for each member.
+  pub(crate) fn into_parts(self) -> (Vec<Steps, A>, Vec<Operand<A>, A>) {
+    (self.members, self.values)
+  }
+
   /// The same in another memory.
   pub(crate) fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<KeyList<B>, OutOfMemory> {
     Ok(KeyList {
@@ -697,41 +744,10 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     alloc: A,
   ) -> Self {
     let list = |alloc: A| {
-      let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
-      let (here, there) = Reach::new(from, relation.at())?.paired()?;
-      let mut list = KeyList::new(of, there.members(), alloc.clone())?;
-      let (mut at, mut done) = (Vec::new_in(alloc), Ok(()));
-      let (mut most, mut wide) = (64, 64 << 10);
-      for row in rows {
-        let mut one = |cell: Cell<'_>| {
-          done = list.add(|list| {
-            for (at, below) in here.members().zip(here.below()) {
-              if !spread(from, at, cell.at(below), list, Sum::Once)? {
-                return Ok(false);
-              }
-            }
-            Ok(true)
-          });
-          // many rows may name one: the list has at most twice the different keys, and a few, and
-          // twice their bytes
-          if done.is_ok() && (list.len() > most || list.bytes > wide) {
-            done = list.once(&mut at);
-            (most, wide) = (most.max(2 * list.len()), wide.max(2 * list.bytes))
-          }
-          done.is_err()
-        };
-        match here.list() {
-          None => {
-            one(Cell::Row(row));
-          }
-          Some(at) => {
-            Cell::Row(row).each(at, &mut one);
-          }
-        }
-        done?
-      }
-      list.once(&mut at)?;
-      Ok(list)
+      let reach = Reach::new(Meta::of::<S>(), relation.at())?;
+      reach.leads_to(Meta::of::<E>())?;
+      let rows = rows.into_iter().map(|row| -> &dyn Row { row });
+      KeyList::behind(&reach, rows, alloc)
     };
     Self::named(list(alloc.clone()), alloc)
   }

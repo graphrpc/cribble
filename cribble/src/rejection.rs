@@ -210,7 +210,7 @@ pub enum Rejection {
   OtherSeal,
   /// A part of another query.
   OtherQuery,
-  /// A nested question about another entity than the relation leads to.
+  /// A question for the rows of another entity than the relation leads to.
   NotThisEntity {
     /// The entity to which the relation leads.
     want: &'static Meta,
@@ -412,7 +412,7 @@ impl fmt::Display for Rejection {
       }
       Self::NullUnderNot(NullUnderNotRejection { field }) => write!(
         f,
-        "`{field}` can be null, and rows would be lost under `not`: add `is_present()` or `is_null()`"
+        "`{field}` can be null, and rows would be lost under `not`: ask by a member that is never null"
       ),
       Self::NeedsRows(NeedsRowsRejection { field }) => {
         write!(f, "the rows of `{field}` are needed, and are not here")

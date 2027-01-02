@@ -89,7 +89,7 @@ impl<A: Allocator + Clone> Tree<A> {
   }
 
   /// A condition that holds for every row.
-  fn always_in(alloc: A) -> Result<Self, OutOfMemory> {
+  pub(super) fn always_in(alloc: A) -> Result<Self, OutOfMemory> {
     let mut tree = Self::empty_in(alloc);
     tree.nodes.give(Node::Always)?;
     Ok(tree)

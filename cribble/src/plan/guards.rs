@@ -1,7 +1,7 @@
 //! How each guarded entity that a plan reads gets its guard, and how the server's own code adds to a
 //! query.
 use super::*;
-use crate::{Limit, Limits, filter::Made, meta::MadeGuard, rejection::*};
+use crate::{Cost, Limit, Limits, filter::Made, meta::MadeGuard, rejection::*};
 
 #[cfg(test)]
 mod tests;
@@ -18,7 +18,7 @@ impl<A: Allocator + Clone> Plan<A> {
 
   /// What bounds the guards, and what the server's own code asks: what nobody passes, with the factor
   /// of the gate.
-  fn limits(&self) -> Limits {
+  pub(super) fn limits(&self) -> Limits {
     Limits::caps().with_factor(self.factor)
   }
 
@@ -29,6 +29,17 @@ impl<A: Allocator + Clone> Plan<A> {
   pub(crate) fn narrow(&mut self, more: Made<A>, by: MadeFrom<&dyn Any>) -> Result<(), Rejection> {
     let (of, caps) = (self.meta, self.limits());
     let (more, said) = Tree::write(of, more, &mut self.links, None, &caps)?;
+    self.beside(more, said, by)
+  }
+
+  /// Puts a finished condition beside what the server's own code has asked so far.
+  pub(super) fn beside(
+    &mut self,
+    more: Tree<A>,
+    said: Cost,
+    by: MadeFrom<&dyn Any>,
+  ) -> Result<(), Rejection> {
+    let (of, caps) = (self.meta, self.limits());
     let none = Tree::empty_in(self.alloc());
     self.scope = core::mem::replace(&mut self.scope, none).and(more, &caps)?;
     self.scope.weigh(said, of, &self.links, None, &caps)?;
@@ -122,6 +133,11 @@ impl<A: Allocator> Order<A> {
 }
 
 impl<A: Allocator> Tree<A> {
+  /// How many bytes its operands have.
+  pub(super) fn bytes(&self) -> usize {
+    self.operands.iter().map(|v| Operand::len_of(v.get())).sum()
+  }
+
   /// The relations whose rows it reads, by their places among the links.
   pub(crate) fn passed(&self) -> impl Iterator<Item = u16> {
     self.nodes.iter().filter_map(|node| match node {
@@ -134,7 +150,7 @@ impl<A: Allocator> Tree<A> {
 impl<A: Allocator + Clone> Tree<A> {
   /// This and that, held to these limits before it grows. It stays flat however often more is asked
   /// for: what reads a tree calls itself for each group in another.
-  fn and(mut self, mut more: Self, limits: &Limits) -> Result<Self, Rejection> {
+  fn and(mut self, more: Self, limits: &Limits) -> Result<Self, Rejection> {
     match (&self.nodes[..], &more.nodes[..]) {
       ([Node::Always], _) | (_, [Node::Never]) => return Ok(more),
       (_, [Node::Always]) | ([Node::Never], _) => return Ok(self),
@@ -144,8 +160,18 @@ impl<A: Allocator + Clone> Tree<A> {
     let nodes = self.nodes.len() + more.nodes.len() + usize::from(!is_group);
     limits.hold(Limit::TreeNodes, nodes)?;
     limits.hold(Limit::Operands, self.operands.len() + more.operands.len())?;
-    let all = self.operands.iter().chain(&more.operands);
-    limits.hold(Limit::Bytes, all.map(|v| Operand::len_of(v.get())).sum())?;
+    limits.hold(Limit::Bytes, self.bytes() + more.bytes())?;
+    if !is_group {
+      self.nodes.room(1)?;
+      self.nodes.insert(0, Node::And(Group { len: 0 }))
+    }
+    self.join(more)?;
+    self.fill(0);
+    Ok(self)
+  }
+
+  /// Puts those nodes behind these, with what they compare. Nothing says yet that they are inside one.
+  pub(super) fn join(&mut self, mut more: Self) -> Result<(), OutOfMemory> {
     let (members, operands) = (self.members.len() as u32, self.operands.len() as u32);
     let behind = |of: &mut Range<u32>, n: u32| *of = of.start + n..of.end + n;
     for node in &mut more.nodes {
@@ -165,14 +191,8 @@ impl<A: Allocator + Clone> Tree<A> {
         Node::Each(_) | Node::Related(_) => {}
       }
     }
-    if !is_group {
-      self.nodes.room(1)?;
-      self.nodes.insert(0, Node::And(Group { len: 0 }))
-    }
     self.nodes.join(more.nodes)?;
     self.members.join(more.members)?;
-    self.operands.join(more.operands)?;
-    self.fill(0);
-    Ok(self)
+    self.operands.join(more.operands)
   }
 }

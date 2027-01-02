@@ -200,6 +200,10 @@ where
   let fault = check_row(&row).map_err(|why| (why.of(), why.fault()));
   let by = Viewer { tenant: 2 };
   let asked = Request::targets(link, [&row]).into_asked().map(drop);
+  let all_of_them = Gate::trusted(&Settings::new()).check(Filter::<T>::always());
+  let children = all_of_them
+    .and_then(|query| query.under(link, &row))
+    .map(drop);
   let refused = [
     ("check_row", fault == Err((of, RowFault::Pair))),
     (
@@ -212,6 +216,7 @@ where
     ),
     ("its guard", answer(Filter::always(), &by) == Err(unpaired)),
     ("targets", asked == Err(unpaired)),
+    ("under", children == Err(unpaired)),
   ];
   let wrong = refused.iter().filter(|(_, is_it)| !is_it);
   wrong

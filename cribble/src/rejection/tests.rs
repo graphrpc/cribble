@@ -169,7 +169,7 @@ fn a_refusal_names_the_member_and_the_way_out() {
     ),
     (
       Rejection::NullUnderNot(NullUnderNotRejection { field }),
-      "`Issue.title` can be null, and rows would be lost under `not`: add `is_present()` or `is_null()`",
+      "`Issue.title` can be null, and rows would be lost under `not`: ask by a member that is never null",
     ),
     (
       Rejection::NeedsRows(NeedsRowsRejection { field }),

@@ -5,8 +5,12 @@
 //! It lies in the memory of `A`. Where that has no room for a copy, `clone` ends the process, as it
 //! does for a list of std's.
 use crate::{
-  Holds, HoldsForm, Limbs, MemberMeta, Meta, Number, Op, OutOfMemory, Quant, Rejection, Steps,
-  Take, ValueRef, operand::Operand, path::MAX_ROUTE, rejection::NoGuardRejection,
+  Entity, Holds, HoldsForm, Limbs, MemberMeta, Meta, Number, Op, OutOfMemory, Quant, Rejection,
+  Steps, Take, ValueRef,
+  guard::GuardWord,
+  operand::Operand,
+  path::MAX_ROUTE,
+  rejection::{NoGuardRejection, OtherContextRejection},
 };
 pub use crate::{memory::Room, op::Subject, reach::Reach, request::KeyList};
 use core::{
@@ -30,6 +34,7 @@ mod order;
 #[cfg(test)]
 pub(crate) mod orders;
 mod paged;
+mod parts;
 #[cfg(test)]
 mod tests;
 mod token;
@@ -252,6 +257,27 @@ impl<C: 'static> MadeFrom<C> {
   }
 }
 
+impl<C: 'static> MadeFrom<C> {
+  /// The same for a query about `T`, which a relation of this one leads to. It never says that the
+  /// guard of a guarded entity comes later: nobody gives that query one.
+  pub(crate) fn handed<T: Entity>(
+    &self,
+  ) -> Result<MadeFrom<<T::Guarding as GuardWord>::Context>, Rejection> {
+    let of = Meta::of::<T>();
+    match self {
+      Self::Waived(why) => Ok(MadeFrom::Waived(why)),
+      _ if !of.is_guarded() => Ok(MadeFrom::Unsaid),
+      Self::Unsaid => Err(Rejection::NoGuard(NoGuardRejection::new(of))),
+      Self::Context(by) => {
+        match (by as &dyn Any).downcast_ref::<<T::Guarding as GuardWord>::Context>() {
+          Some(by) => Ok(MadeFrom::Context(by.clone())),
+          None => Err(Rejection::OtherContext(OtherContextRejection::new(of))),
+        }
+      }
+    }
+  }
+}
+
 /// It does not show the context: that may hold a secret.
 impl<C> fmt::Debug for MadeFrom<C> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -264,7 +290,7 @@ impl<C> fmt::Debug for MadeFrom<C> {
 }
 
 /// The guards of a query: one entry for each guarded entity whose rows its scope, its filter or its
-/// order reads, the entity that is asked for first. What only a guard reads has none.
+/// order reads, in no promised order: look for one by its entity. What only a guard reads has none.
 #[derive(Clone, Debug, View)]
 pub struct Guards<A: Allocator = Global> {
   #[view(skip(get))]
@@ -505,7 +531,8 @@ impl<A: Allocator> Plan<A> {
     self.links.allocator()
   }
 
-  /// Every part, each guard first. Whoever prints a statement, or makes a key for one, goes through
+  /// Every part, the guards before the rest, and in no promised order among themselves: a guard is
+  /// known by its entity. Whoever prints a statement, or makes a key for one, goes through
   /// this list and matches all of it, and so leaves none out.
   ///
   /// It is an error, and no part is given, where a guard, the scope or the filter says nothing, as

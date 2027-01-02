@@ -113,7 +113,7 @@ pub use {
   backend::{Answer, Profile, Projection, Reason, Seal, SealError},
   borrowed::Borrowed,
   check::{RowError, RowFault, check_row},
-  checked::Checked,
+  checked::{Checked, RelationCondition},
   cost::Cost,
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged, read::FilterInput},
