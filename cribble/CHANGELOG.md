@@ -46,3 +46,4 @@
 - A matcher answers conditions on other entities: `Checked::matcher_with` takes their rows as a `Loaded`. `Matcher` has a second lifetime for them, so `Matcher<'_, E>` in a signature is `Matcher<'_, '_, E>` now.
 - `Rejection::Unpaired` refuses a relation whose paths say other types than its members have, and one that is listed by another type than the one that states it. `check_row` holds `each` to its word, and says `RowFault::Each`.
 - `#[derive(cribble::FilterInput)]`, and `#[cribble(filter = ..)]` on `Entity` and `Composite` for `Filterable`.
+- `#[derive(cribble::OrderInput)]`, and `#[cribble(order = ..)]` on `Entity` for `Sortable`.

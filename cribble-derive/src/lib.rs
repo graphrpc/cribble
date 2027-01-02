@@ -97,6 +97,7 @@ fn items(input: TokenStream, of: fn(&DeriveInput) -> Items) -> TokenStream {
 ///   borrows what its inside does, and itself it does not.
 ///
 /// [`Scalar`]: https://docs.rs/cribble/latest/cribble/trait.Scalar.html
+/// [`Sortable`]: https://docs.rs/cribble/latest/cribble/trait.Sortable.html
 /// [`LiftIn`]: https://docs.rs/cribble/latest/cribble/trait.LiftIn.html
 #[proc_macro_derive(Scalar, attributes(cribble))]
 pub fn scalar(input: TokenStream) -> TokenStream {
@@ -162,6 +163,7 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 /// | `revision = 2` | raised when the meaning of a member changes and no name does: it ends the page tokens from before |
 /// | `fields` | the constants stand on a type of their own, `IssueFields` |
 /// | `filter = IssueFilter` | implements [`Filterable`] for every memory; `filter = PlaceFilter<_>` puts the memory in place of `_` (the placeholder stands in the type itself, not in a macro) |
+/// | `order = IssueOrder` | implements [`Sortable`] for the entity |
 /// | `allocator = A` | the parameter that names the memory of its values; the types of the members do not depend on `A` otherwise |
 /// | `crate = path` | where cribble is, if a crate hands it on under another name |
 ///
@@ -210,6 +212,7 @@ pub fn scalar(input: TokenStream) -> TokenStream {
 /// [`Path`]: https://docs.rs/cribble/latest/cribble/struct.Path.html
 /// [`Row`]: https://docs.rs/cribble/latest/cribble/trait.Row.html
 /// [`Scalar`]: https://docs.rs/cribble/latest/cribble/trait.Scalar.html
+/// [`Sortable`]: https://docs.rs/cribble/latest/cribble/trait.Sortable.html
 #[proc_macro_derive(Entity, attributes(cribble))]
 pub fn entity(input: TokenStream) -> TokenStream {
   items(input, cribble_codegen::derive_entity)
@@ -349,4 +352,91 @@ pub fn composite(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(FilterInput, attributes(cribble))]
 pub fn filter_input(input: TokenStream) -> TokenStream {
   items(input, cribble_codegen::derive_filter_input)
+}
+
+/// Implements `From<Self> for` [`SortKey`] for a client's order enum or order struct.
+///
+/// ```
+/// use cribble::{
+///   Entity, Gate, OrderInput, Request, Settings,
+///   input::{Direction, Nulls, Presence},
+/// };
+///
+/// #[derive(Entity)]
+/// #[cribble(unguarded, order = IssueOrder)]
+/// struct Issue {
+///   #[cribble(key)]
+///   no: i64,
+///   #[cribble(client_nulls)]
+///   due: Option<i64>,
+/// }
+///
+/// #[derive(OrderInput)]
+/// #[cribble(of = Issue)]
+/// enum IssueField {
+///   #[cribble(desc)]
+///   No,
+///   #[cribble(nulls = last)]
+///   Due,
+/// }
+///
+/// #[derive(OrderInput)]
+/// #[cribble(of = Issue)]
+/// struct IssueOrder {
+///   field: IssueField,
+///   direction: Presence<Direction>,
+///   nulls: Presence<Nulls>,
+/// }
+///
+/// let settings = Settings::new();
+/// let by = vec![IssueOrder {
+///   field: IssueField::Due,
+///   direction: Presence::Absent,
+///   nulls: Presence::Absent,
+/// }];
+/// let request = Request::<Issue>::list().order(by);
+/// let checked = Gate::untrusted(&settings).check(request).unwrap();
+/// let mut rows = [
+///   Issue { no: 1, due: None },
+///   Issue { no: 2, due: Some(10) },
+///   Issue { no: 3, due: Some(5) },
+/// ];
+/// let matcher = checked.matcher().unwrap();
+/// rows.sort_by(|a, b| matcher.compare(a, b));
+/// assert_eq!(rows.map(|r| r.no), [3, 2, 1]);
+/// ```
+///
+/// # On an enum of variants without data
+///
+/// It writes `From<Self> for SortKey<Of>` as one `match`, turning each variant into `<Of>::<CONSTANT>`
+/// (or `<path>` with `at`). A variant switched off by `#[cfg(..)]` takes its arm with it.
+///
+/// | Word | Stands on | Says |
+/// |---|---|---|
+/// | `of = Issue` | the enum | the entity that it sorts (required) |
+/// | `fields = IssueFields` | the enum | the type that holds the constants, where they do not stand on `of` |
+/// | `crate = path` | the enum | where cribble is, if a crate hands it on under another name |
+/// | `at = <path>` | a variant | the path to sort by, instead of `<Of>::<CONSTANT>` |
+/// | `desc` | a variant | largest first when the client says no direction (default is ascending) |
+/// | `nulls = first`, `nulls = last` | a variant | where nulls sort when the client says nothing; this is the service's own word and is not refused when the member does not allow `client_nulls` |
+///
+/// # On a struct
+///
+/// It writes `From<Self> for SortKey<Of>` as `SortKey::from(self.field).sorted(self.direction, self.nulls)`
+/// by value (`Copy` is not required). `direction` and `nulls` are optional fields on the struct and
+/// default to `Presence::Absent` when omitted. Any other field is an error unless marked
+/// `#[cribble(skip)]`. `direction` and `nulls` take [`Presence`] (a bare `Direction` or `Nulls`
+/// does not compile, because a missing value and a `null` are distinct on the wire).
+///
+/// | Word | Stands on | Says |
+/// |---|---|---|
+/// | `of = Issue` | the struct | the entity that it sorts (required) |
+/// | `crate = path` | the struct | where cribble is, if a crate hands it on under another name |
+/// | `skip` | a field | leaves a field other than `field`, `direction` or `nulls` out |
+///
+/// [`Presence`]: https://docs.rs/cribble/latest/cribble/input/enum.Presence.html
+/// [`SortKey`]: https://docs.rs/cribble/latest/cribble/struct.SortKey.html
+#[proc_macro_derive(OrderInput, attributes(cribble))]
+pub fn order_input(input: TokenStream) -> TokenStream {
+  items(input, cribble_codegen::derive_order_input)
 }
