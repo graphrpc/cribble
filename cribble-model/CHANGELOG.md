@@ -12,3 +12,4 @@
 - An operator of an input keeps its name, its name on the wire and its type.
 - A member, and a type over one other, say whether they use all the bits of a `u64`.
 - `FilterModel` and `filter_model`: every field of a derived filter in order, skipped members, and collision errors in Rust and on the wire.
+- `OrderModel`, `order_model`, `OrderModel::without`, and `SortBy`: every variant and field of a derived order, `sort_by` path checks across definitions, and variant name collision errors.

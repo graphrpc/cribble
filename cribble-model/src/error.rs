@@ -1,5 +1,5 @@
 //! What a model or an option got wrong.
-use crate::{MAX_KEY_PARTS, MAX_STEPS, Ops};
+use crate::{MAX_KEY_PARTS, Ops};
 use core::fmt;
 use std::{boxed::Box, string::String, vec::Vec};
 use vitrina::View;
@@ -172,6 +172,11 @@ pub enum ModelError {
     definition: String,
     /// The path, its steps joined by a point.
     path: String,
+    /// The step that failed, where a step is what went wrong.
+    #[view(option, skip(ref, ref_mut))]
+    step: Option<String>,
+    /// Why no client can sort by it.
+    why: &'static str,
   },
   /// A relation leads to a definition without a filter.
   NoFilter {
@@ -386,10 +391,18 @@ impl fmt::Display for ModelError {
       Self::SortPath(SortPathError {
         definition: d,
         path,
+        step: Some(step),
+        why,
       }) => write!(
         f,
-        "`{d}`: no client can sort by `{path}`: such a path has 2 to {MAX_STEPS} steps, and starts at a composite or at a relation to one"
+        "`{d}`: no client can sort by `{path}` (at `{step}`): {why}"
       ),
+      Self::SortPath(SortPathError {
+        definition: d,
+        path,
+        step: None,
+        why,
+      }) => write!(f, "`{d}`: no client can sort by `{path}`: {why}"),
       Self::NoFilter(NoFilterError {
         definition: d,
         relation,

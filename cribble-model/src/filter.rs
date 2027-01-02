@@ -101,6 +101,10 @@ impl FilterModel {
 /// Step two for a filter as a whole: every field of `entity`'s filter, in order, and every member
 /// that gets no field.
 ///
+/// Under [`Place::Beside`], each member and relation names its holder by its bare type name (such
+/// as `IssueFields::ID`), assuming the generated items of all definitions stand in one module or
+/// are brought into scope there.
+///
 /// Returns `Ok(None)` where the options leave filters out. Returns an error where the model is
 /// wrong, where a relation leads to a target without a filter, or where two fields would share a
 /// name in Rust or on the wire.
