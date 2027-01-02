@@ -46,5 +46,7 @@
 - A matcher answers conditions on other entities: `Checked::matcher_with` takes their rows as a `Loaded`. `Matcher` has a second lifetime for them, so `Matcher<'_, E>` in a signature is `Matcher<'_, '_, E>` now.
 - `Rejection::Unpaired` refuses a relation whose paths say other types than its members have, and one that is listed by another type than the one that states it. `check_row` holds `each` to its word, and says `RowFault::Each`.
 - `#[derive(cribble::FilterInput)]`, and `#[cribble(filter = ..)]` on `Entity` and `Composite` for `Filterable`.
+- `Checked::under` asks for the rows to which a relation leads from one row: a parent's own list.
+- A condition on a relation can be answered elsewhere: `Checked::relations` gives each as a `RelationCondition`, `Checked::nested` is the query for the rows that meet it, and `Checked::replace` puts the answer in its place, under the same `not`. The `not` of an `is`, and of a test on a path through a reference, stands in what `nested` asks; a test for null on such a path is told as `Any`, and its `not` stays before the answer.
 - `#[derive(cribble::OrderInput)]`, and `#[cribble(order = ..)]` on `Entity` for `Sortable`.
 - `#[doc(hidden)] pub mod __private` re-exports the items and modules that generated code names.
