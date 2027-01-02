@@ -4,7 +4,7 @@ use crate::{
   check::is_paired,
   field::step,
   path::Hop,
-  rejection::{NotOneRejection, UnpairedRejection},
+  rejection::{NotOneRejection, NotThisEntityRejection, UnpairedRejection},
 };
 use vitrina::View;
 
@@ -129,6 +129,16 @@ impl Reach {
   pub(crate) fn sides(&self) -> (Side, Side) {
     let back = self.raw.is_back();
     (self.side(!back), self.side(back))
+  }
+
+  /// Refused where it leads to other rows than those: a path by hand can have the number of another
+  /// relation.
+  pub(crate) fn leads_to(&self, of: &'static Meta) -> Result<(), Rejection> {
+    if self.far() == of {
+      return Ok(());
+    }
+    let why = NotThisEntityRejection::new(self.far(), of);
+    Err(Rejection::NotThisEntity(why))
   }
 
   /// The same, refused where they are no pairs: a path by hand can say another type than its member
