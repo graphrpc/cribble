@@ -226,7 +226,7 @@ fn derive_enum(
       of,
       arms,
     },
-    &shared.cribble,
+    &shared.cribble(),
   ))
 }
 
@@ -318,7 +318,7 @@ fn derive_struct(input: &DeriveInput, fields: &Fields) -> syn::Result<TokenStrea
       direction,
       nulls,
     },
-    &shared.cribble,
+    &shared.cribble(),
   ))
 }
 

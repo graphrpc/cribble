@@ -6,11 +6,14 @@ use quote::{ToTokens, format_ident, quote, quote_spanned};
 use std::collections::BTreeSet;
 use syn::{
   AngleBracketedGenericArguments, Expr, GenericArgument, GenericParam, Generics, Ident, Path,
-  PathArguments, QSelf, ReturnType, Type, TypeParamBound, TypePath, WherePredicate,
+  PathArguments, PathSegment, QSelf, ReturnType, Type, TypeParamBound, TypePath, WherePredicate,
   ext::IdentExt,
   parse::{Parse, Parser},
   parse_quote, parse_quote_spanned, parse2,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// Reads one text of a model as Rust.
 pub(crate) fn rust<T: Parse>(
@@ -472,14 +475,24 @@ fn replace_infer_in_bound(bound: &mut TypeParamBound, with: &Ident) -> bool {
   })
 }
 
+/// Appends `__private` so generated items reach cribble through `__private` alone.
+pub(crate) fn private_path(mut cribble: Path) -> Path {
+  cribble.segments.push(PathSegment::from(Ident::new(
+    "__private",
+    Span::call_site(),
+  )));
+  cribble
+}
+
 /// The path that cribble's items are written with.
 pub(crate) fn cribble(definition: &str, options: &Options) -> Result<Path, CodegenError> {
-  Path::parse_mod_style
+  let path = Path::parse_mod_style
     .parse_str(options.cribble())
     .map_err(|_| {
       let text = options.cribble().to_owned();
       CodegenError::Rust(NotRust::new(definition.to_owned(), "a path", text))
-    })
+    })?;
+  Ok(private_path(path))
 }
 
 /// A type's name and parameters.

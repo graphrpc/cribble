@@ -1,7 +1,7 @@
 //! The words that a type of any sort may have.
 use crate::{
   attribute::{ended, one_of, value},
-  head::{Head, replace_self},
+  head::{Head, private_path, replace_self},
 };
 use cribble_model::{AllocatorParam, Ops};
 use proc_macro2::Span;
@@ -18,7 +18,7 @@ const OPERATORS: &[(&str, Ops)] = &[
 /// `crate`, `ops` and `allocator`.
 pub(crate) struct Shared {
   /// Where cribble is.
-  pub(crate) cribble: Path,
+  cribble: Path,
   /// What a value may be asked.
   pub(crate) ops: Option<Ops>,
   /// The parameter that names the type's memory, and its default.
@@ -35,6 +35,11 @@ impl Shared {
       allocator: None,
       allocator_at: None,
     }
+  }
+
+  /// The path that generated items reach cribble through.
+  pub(crate) fn cribble(&self) -> Path {
+    private_path(self.cribble.clone())
   }
 
   /// Reads one of them. Another word is left alone.

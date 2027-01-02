@@ -89,7 +89,7 @@ fn derive_and_generator_write_the_same_for_the_example_entity() {
     let options = Options::new().with_constants(place);
     let model = order_model(&issue, &options, [&project]).unwrap().unwrap();
     let generated = order_input(&model, &options).unwrap();
-    holds_items(&generated, ":: cribble ::");
+    holds_items(&generated, "::cribble");
 
     let from_enum = derived(&format!(
       "{enum_attr} enum IssueOrderField {{
@@ -173,7 +173,10 @@ fn handles_desc_nulls_cfg_absent_fields_skip_and_custom_crate() {
     }",
   )
   .to_string();
-  assert!(enm.contains("my :: cribble :: SortKey < Issue >"), "{enm}");
+  assert!(
+    enm.contains("my :: cribble :: __private :: SortKey < Issue >"),
+    "{enm}"
+  );
   assert!(
     enm.contains("IssueField :: No => Issue :: NO . desc ()"),
     "{enm}"
@@ -197,7 +200,7 @@ fn handles_desc_nulls_cfg_absent_fields_skip_and_custom_crate() {
   )
   .to_string();
   assert!(
-    only_field.contains("sorted (my :: cribble :: input :: Presence :: Absent , my :: cribble :: input :: Presence :: Absent)"),
+    only_field.contains("sorted (my :: cribble :: __private :: input :: Presence :: Absent , my :: cribble :: __private :: input :: Presence :: Absent)"),
     "{only_field}"
   );
   assert!(!only_field.contains("note"), "{only_field}");
@@ -211,7 +214,9 @@ fn handles_desc_nulls_cfg_absent_fields_skip_and_custom_crate() {
   )
   .to_string();
   assert!(
-    with_dir.contains(". sorted (__by . direction , :: cribble :: input :: Presence :: Absent)"),
+    with_dir.contains(
+      ". sorted (__by . direction , :: cribble :: __private :: input :: Presence :: Absent)"
+    ),
     "{with_dir}"
   );
 
@@ -227,7 +232,7 @@ fn handles_desc_nulls_cfg_absent_fields_skip_and_custom_crate() {
     .with_cribble("crate::kept::cribble");
   let model = order_model(&issue, &options, [&project]).unwrap().unwrap();
   let items = order_input(&model, &options).unwrap();
-  holds_items(&items, "crate :: kept :: cribble ::");
+  holds_items(&items, "crate::kept::cribble");
   let text = TokenStream::from(items).to_string();
   assert!(
     text.contains(
@@ -247,7 +252,7 @@ fn handles_desc_nulls_cfg_absent_fields_skip_and_custom_crate() {
   .to_string();
   assert!(
     clash_enum.contains(
-      "fn from (__by0 : IssueField) -> Self { let _ = :: core :: marker :: PhantomData :: << Issue as __by :: cribble :: Entity > :: Key > ; match __by0 {"
+      "fn from (__by0 : IssueField) -> Self { let _ = :: core :: marker :: PhantomData :: << Issue as __by :: cribble :: __private :: Entity > :: Key > ; match __by0 {"
     ),
     "{clash_enum}"
   );
@@ -305,13 +310,13 @@ fn handles_desc_nulls_cfg_absent_fields_skip_and_custom_crate() {
   // Both enum and struct forms check `Entity` inside `from` without helper items or `dead_code`.
   assert!(
     enm.contains(
-      "let _ = :: core :: marker :: PhantomData :: << Issue as my :: cribble :: Entity > :: Key > ;"
+      "let _ = :: core :: marker :: PhantomData :: << Issue as my :: cribble :: __private :: Entity > :: Key > ;"
     ),
     "{enm}"
   );
   assert!(
     only_field.contains(
-      "let _ = :: core :: marker :: PhantomData :: << Issue as my :: cribble :: Entity > :: Key > ;"
+      "let _ = :: core :: marker :: PhantomData :: << Issue as my :: cribble :: __private :: Entity > :: Key > ;"
     ),
     "{only_field}"
   );

@@ -8,3 +8,4 @@
 - `derive_order_input` and `order_input`, and `order = ..` on entities for `Sortable`.
 - A derived scalar lends its own values, so that a client can send them.
 - The word `all_bits`, on a member and on a type over one other.
+- Generated items reach `cribble` through `__private` alone.

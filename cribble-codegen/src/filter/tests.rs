@@ -87,7 +87,7 @@ fn derive_and_generator_write_the_same_for_the_example_entity() {
     let options = Options::new().with_constants(place);
     let model = filter_model(&issue, &options).unwrap().unwrap();
     let generated = filter_input(&model, &options).unwrap();
-    holds_items(&generated, ":: cribble ::");
+    holds_items(&generated, "::cribble");
     let from_derive = derived(&format!("{attr} struct IssueFilter {{ {fields} }}"));
     assert_eq!(
       from_derive.to_string(),
@@ -129,7 +129,7 @@ fn derive_and_generator_write_the_same_for_a_composite() {
     let options = Options::new().with_constants(place);
     let model = filter_model(&stay, &options).unwrap().unwrap();
     let generated = filter_input(&model, &options).unwrap();
-    holds_items(&generated, ":: cribble ::");
+    holds_items(&generated, "::cribble");
     let from_derive = derived(&format!("{attr} struct StayFilter {{ {fields} }}"));
     assert_eq!(
       from_derive.to_string(),
@@ -194,8 +194,14 @@ fn does_not_write_is_absent_and_handles_empty_cfg_with_and_generics() {
   .to_string();
   assert!(!rich.contains("is_absent"), "{rich}");
   assert!(!rich.contains("local"), "{rich}");
-  assert!(rich.contains("my :: cribble :: FilterInput"), "{rich}");
-  assert!(rich.contains("my :: cribble :: read :: Reader"), "{rich}");
+  assert!(
+    rich.contains("my :: cribble :: __private :: FilterInput"),
+    "{rich}"
+  );
+  assert!(
+    rich.contains("my :: cribble :: __private :: read :: Reader"),
+    "{rich}"
+  );
   assert!(
     rich.contains("fn read < __A0 : :: core :: alloc :: Allocator + :: core :: clone :: Clone >"),
     "{rich}"
@@ -227,7 +233,7 @@ fn generator_handles_raw_keyword_allocator_and_custom_cribble_path() {
     .with_module("")
     .with_allocator(AllocatorParam::new("A", "::std::alloc::Global"));
   let items = filter_input(&model, &options).unwrap();
-  holds_items(&items, "crate :: kept :: cribble ::");
+  holds_items(&items, "crate::kept::cribble");
   let text = TokenStream::from(items).to_string();
   assert!(text.contains("for IssueFilter < A >"), "{text}");
   assert!(
@@ -257,7 +263,7 @@ fn avoids_raw_idents_reader_name_and_crate_path_and_checks_field_idents() {
   )
   .to_string();
   assert!(
-    clash.contains("fn read < __A0 : :: core :: alloc :: Allocator + :: core :: clone :: Clone > (& self , __r0 : & mut __A :: cribble :: read :: Reader < '_ , Self :: Of , __A0 > ,)"),
+    clash.contains("fn read < __A0 : :: core :: alloc :: Allocator + :: core :: clone :: Clone > (& self , __r0 : & mut __A :: cribble :: __private :: read :: Reader < '_ , Self :: Of , __A0 > ,)"),
     "{clash}"
   );
   assert!(
