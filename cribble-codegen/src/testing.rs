@@ -1,15 +1,52 @@
 //! What the tests of the derives begin with.
 use crate::Items;
-use proc_macro2::TokenStream;
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
-use syn::{DeriveInput, Expr, File, Ident, ImplItem, Item, Result, Stmt};
+use std::collections::BTreeSet;
+use syn::{DeriveInput, Expr, File, Ident, ImplItem, Item, Path, Result, Stmt, parse::Parser};
 
 /// A derive of this crate.
 type Derive = fn(&DeriveInput) -> Result<TokenStream>;
 
-/// What a derive gives for that text.
+/// The `crate = <path>` prefix in a fixture's `#[cribble(..)]` attributes, or `::cribble`.
+fn crate_prefix(input: &DeriveInput) -> Path {
+  let mut prefix = None;
+  for attr in &input.attrs {
+    if !attr.path().is_ident("cribble") {
+      continue;
+    }
+    let Ok(list) = attr.meta.require_list() else {
+      continue;
+    };
+    let trees: Vec<TokenTree> = list.tokens.clone().into_iter().collect();
+    for piece in trees.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
+      let [TokenTree::Ident(word), TokenTree::Punct(eq), rest @ ..] = piece else {
+        continue;
+      };
+      if word == "crate" && eq.as_char() == '=' {
+        let tokens: TokenStream = rest.iter().cloned().collect();
+        if let Ok(path) = Path::parse_mod_style.parse2(tokens) {
+          prefix = Some(path);
+        }
+      }
+    }
+  }
+  prefix.unwrap_or_else(|| syn::parse_str("::cribble").unwrap())
+}
+
+/// What a derive gives for that text, checking by tokens that every emitted crate path goes
+/// through `__private`.
 pub(crate) fn items(derive: Derive, source: &str) -> Result<TokenStream> {
-  derive(&syn::parse_str(source).unwrap())
+  let input: DeriveInput = syn::parse_str(source).unwrap();
+  let tokens = derive(&input)?;
+  let prefix = crate_prefix(&input);
+  let (count, _) = private_paths(&tokens, &prefix);
+  assert!(
+    count > 0,
+    "expected at least one `{}::__private::` path: {tokens}",
+    prefix.to_token_stream()
+  );
+  Ok(tokens)
 }
 
 /// Each error of a derive over that text, behind the piece of it at which it points.
@@ -57,12 +94,116 @@ fn inside(of: &Expr) -> impl Iterator<Item = &Item> {
   })
 }
 
+fn is_double_colon(trees: &[TokenTree], at: usize) -> bool {
+  matches!(
+    (trees.get(at), trees.get(at + 1)),
+    (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
+      if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':'
+  )
+}
+
+fn match_prefix(trees: &[TokenTree], start: usize, prefix: &Path) -> Option<usize> {
+  let mut pos = start;
+  if prefix.leading_colon.is_some() {
+    if !is_double_colon(trees, pos) {
+      return None;
+    }
+    pos += 2;
+  }
+  for (idx, seg) in prefix.segments.iter().enumerate() {
+    if idx > 0 {
+      if !is_double_colon(trees, pos) {
+        return None;
+      }
+      pos += 2;
+    }
+    let Some(TokenTree::Ident(id)) = trees.get(pos) else {
+      return None;
+    };
+    if *id != seg.ident {
+      return None;
+    }
+    pos += 1;
+  }
+  Some(pos)
+}
+
+fn walk_private_paths(
+  tokens: TokenStream,
+  prefix: &Path,
+  count: &mut usize,
+  names: &mut BTreeSet<String>,
+  text: &str,
+) {
+  let trees: Vec<TokenTree> = tokens.into_iter().collect();
+  let mut i = 0;
+  while i < trees.len() {
+    if let TokenTree::Group(group) = &trees[i] {
+      walk_private_paths(group.stream(), prefix, count, names, text);
+      i += 1;
+      continue;
+    }
+    if let Some(after) = match_prefix(&trees, i, prefix)
+      && is_double_colon(&trees, after)
+    {
+      let next = match trees.get(after + 2) {
+        Some(TokenTree::Ident(id)) => id,
+        other => panic!(
+          "crate path `{}` is not followed by an identifier (saw {other:?}): {text}",
+          prefix.to_token_stream()
+        ),
+      };
+      assert_eq!(
+        next,
+        "__private",
+        "crate path `{}` bypasses `__private` (saw `{next}`): {text}",
+        prefix.to_token_stream()
+      );
+      assert!(
+        is_double_colon(&trees, after + 3),
+        "crate path `{}::__private` is not followed by `::`: {text}",
+        prefix.to_token_stream()
+      );
+      let item = match trees.get(after + 5) {
+        Some(TokenTree::Ident(id)) => id,
+        other => panic!(
+          "crate path `{}::__private::` is not followed by an identifier (saw {other:?}): {text}",
+          prefix.to_token_stream()
+        ),
+      };
+      *count += 1;
+      names.insert(item.to_string());
+      i = after + 6;
+      continue;
+    }
+    if let TokenTree::Ident(id) = &trees[i]
+      && id == "cribble"
+      && is_double_colon(&trees, i + 1)
+    {
+      panic!(
+        "unexpected `cribble::` path outside `{}`: {text}",
+        prefix.to_token_stream()
+      );
+    }
+    i += 1;
+  }
+}
+
+/// Checks by tokens that every path beginning with `prefix` continues with `__private::<item>` and
+/// no unprefixed `cribble::` path leaks, returning `(path_count, item_names)`.
+pub(crate) fn private_paths(tokens: &TokenStream, prefix: &Path) -> (usize, BTreeSet<String>) {
+  let text = tokens.to_string();
+  let (mut count, mut names) = (0, BTreeSet::new());
+  walk_private_paths(tokens.clone(), prefix, &mut count, &mut names, &text);
+  (count, names)
+}
+
 /// What a generator hands on: items, for a crate of any edition, that bring the names that it says
-/// and no others, and no path to cribble but the one that was given.
+/// and no others, and no path to cribble but `<cribble>::__private`.
 pub(crate) fn holds_items(items: &Items, cribble: &str) {
   let tokens = items.to_token_stream();
   let text = tokens.to_string();
-  let file: File = syn::parse2(tokens).unwrap();
+  let file: File = syn::parse2(tokens.clone()).unwrap();
   let (mut types, mut found) = (Vec::new(), Vec::new());
   for item in &file.items {
     match item {
@@ -74,10 +215,10 @@ pub(crate) fn holds_items(items: &Items, cribble: &str) {
   }
   assert_eq!((items.types(), items.constants()), (&*types, &*found));
   assert!(!text.contains("&& let"), "only one edition has it: {text}");
-  assert!(text.contains(cribble), "{text}");
-  assert_eq!(
-    text.matches("cribble").count(),
-    text.matches(cribble).count(),
-    "{text}"
+  let prefix: Path = syn::parse_str(cribble).unwrap();
+  let (count, _) = private_paths(&tokens, &prefix);
+  assert!(
+    count > 0,
+    "expected at least one `{cribble}::__private::` path: {text}"
   );
 }

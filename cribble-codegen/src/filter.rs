@@ -125,7 +125,7 @@ pub fn derive_filter_input(input: &DeriveInput) -> syn::Result<TokenStream> {
     of,
     calls,
   };
-  Ok(write(&parts, &shared.cribble))
+  Ok(write(&parts, &shared.cribble()))
 }
 
 /// The `impl FilterInput` for a derived filter, from its [`FilterModel`].

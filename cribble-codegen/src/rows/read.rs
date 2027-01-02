@@ -805,7 +805,7 @@ impl Rows<'_> {
       members: members.collect(),
       relations: relations.collect::<Result<_>>()?,
     };
-    Ok(write(&model, &parts, &self.on.shared.cribble))
+    Ok(write(&model, &parts, &self.on.shared.cribble()))
   }
 
   fn model(&self, entity: bool) -> Result<Model> {
