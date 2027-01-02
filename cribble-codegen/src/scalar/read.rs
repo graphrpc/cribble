@@ -149,7 +149,7 @@ fn enumeration(input: &DeriveInput, data: &DataEnum) -> Result<TokenStream> {
     variants,
     unknown,
   };
-  Ok(write_enum(&model, &parts, &shared.cribble))
+  Ok(write_enum(&model, &parts, &shared.cribble()))
 }
 
 enum Variant {
@@ -410,7 +410,7 @@ fn newtype(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     asked,
     all_bits: word("all_bits").unwrap_or_else(Span::call_site),
   };
-  Ok(write_newtype(&model, &parts, &shared.cribble))
+  Ok(write_newtype(&model, &parts, &shared.cribble()))
 }
 
 /// `flags(READ = 1, WRITE = 2)`: each name, its flag, and where the bits stand.

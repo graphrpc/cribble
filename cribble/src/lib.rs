@@ -147,6 +147,21 @@ pub mod read {
   pub use crate::filter::read::{Group, Operators, Reader, Values};
 }
 
+/// For generated code only; nothing here is promised between versions.
+#[doc(hidden)]
+pub mod __private {
+  pub use crate::{
+    BadValue, Blob, Borrows, Cell, EnumMeta, Field, Holds, Kind, Length, LiftIn, List, NullPlace,
+    Nullable, Number, Path, PathTo, PolicyWord, Row, Scalar, Set, Steps, Unstorable, ValueRef,
+    enums, guard, kind, layers, ops, path,
+  };
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub use crate::{
+    Composite, Entity, FilterInput, Filterable, Guarded, KeyPaths, Link, LinkBy, Many, Members,
+    Meta, One, Parts, Ranged, SortKey, Sortable, Whole, input, pair, read,
+  };
+}
+
 mod sealed {
   /// Only this crate says what is one.
   pub trait Sealed {}
