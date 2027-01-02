@@ -1,5 +1,9 @@
 //! The derives of cribble. `cribble` hands them on with its feature `derive`, and its documentation
 //! is where they are read.
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo_72x72.png"
+)]
 #![deny(missing_docs)]
 
 use proc_macro::TokenStream;
