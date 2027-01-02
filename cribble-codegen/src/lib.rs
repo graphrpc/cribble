@@ -10,6 +10,10 @@
 //! What is written are items: no `use`, no `extern crate` and no macro call stand among them, and
 //! every path to cribble begins at [`Options::cribble`](cribble_model::Options::cribble). Nothing is
 //! asked of the type itself.
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo_72x72.png"
+)]
 #![deny(missing_docs)]
 
 mod attribute;

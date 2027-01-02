@@ -1,4 +1,8 @@
 //! cribble's queries as SQL text with parameters, for any driver.
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/cribble/main/art/logo_72x72.png"
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]
