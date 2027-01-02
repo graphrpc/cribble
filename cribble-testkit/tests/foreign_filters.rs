@@ -832,14 +832,18 @@ fn scalar_enum_and_unstorable_variant() {
     },
   ];
   assert_eq!(match_items(Item::STATUS.eq(Status::Active), &rows), [1]);
-  assert_eq!(match_items(Item::STATUS.ne(Status::Active), &rows), [2, 3]);
+  // An unknown catch-all variant has no stored name, so it differs from every declared variant.
+  assert_eq!(
+    match_items(Item::STATUS.ne(Status::Active), &rows),
+    [2, 3, 4]
+  );
   assert_eq!(
     match_items(Item::STATUS.is_in([Status::Active, Status::Closed]), &rows),
     [1, 3]
   );
   assert_eq!(
     match_items(Item::STATUS.not_in([Status::Active]), &rows),
-    [2, 3]
+    [2, 3, 4]
   );
   let settings = Settings::new();
   let err = Gate::trusted(&settings)
@@ -1745,12 +1749,16 @@ fn nullable_collection_null_differs_from_empty() {
   assert_eq!(match_items(Item::OPT_TAGS.is_null(), &rows), [1]);
   assert_eq!(match_items(Item::OPT_TAGS.is_present(), &rows), [2, 3]);
 
+  // Empty `has_all([])` reduces to `Filter::always()` (every row, including null).
+  assert_eq!(match_items(Item::OPT_TAGS.has_all([]), &rows), [1, 2, 3]);
+  assert!(match_items(!Item::OPT_TAGS.has_all([]), &rows).is_empty());
+
   let item = Item::OPT_TAGS.item();
   for filter in [
     Item::OPT_TAGS.has("a".into()),
     !Item::OPT_TAGS.has("a".into()),
-    Item::OPT_TAGS.has_all([]),
-    !Item::OPT_TAGS.has_all([]),
+    Item::OPT_TAGS.has_all(["a".into()]),
+    !Item::OPT_TAGS.has_all(["a".into()]),
     Item::OPT_TAGS.has_any(["a".into()]),
     !Item::OPT_TAGS.has_any(["a".into()]),
     Item::OPT_TAGS.within_set([]),
@@ -2074,7 +2082,7 @@ fn relation_to_one_negation_vs_missing_union() {
     [2]
   );
   // Including missing/hidden targets requires explicitly disjoining `!is_found()`.
-  let or_missing = !Member::TEAM.is_found().or(inside_neg);
+  let or_missing = (!Member::TEAM.is_found()).or(inside_neg);
   assert_eq!(
     match_members(or_missing, &orgs, &teams, &groups, &members),
     [2, 3, 4, 5]
@@ -2611,11 +2619,8 @@ fn logical_precedence_and_de_morgan_laws() {
 
 #[test]
 fn logical_deep_and_wide_trees_respect_limits() {
-  let limits = Limits::untrusted()
-    .with(Limit::Depth, 4)
-    .with(Limit::Nodes, 12);
-  let settings = Settings::new().with_limits(limits);
-  let gate = Gate::untrusted(&settings);
+  let deep_settings = Settings::new().with_limits(Limits::untrusted().with(Limit::Depth, 4));
+  let deep_gate = Gate::untrusted(&deep_settings);
 
   // Nested alternation of AND/OR groups exceeds depth 4 cleanly without stack overflow.
   let mut deep = Item::SIGNED.eq(1);
@@ -2626,17 +2631,19 @@ fn logical_deep_and_wide_trees_respect_limits() {
       Filter::any([deep, Item::ACTIVE.eq(false)])
     };
   }
-  let err = gate.check(deep).unwrap_err();
+  let err = deep_gate.check(deep).unwrap_err();
   assert!(
     matches!(err, Rejection::Limit(l) if l.which() == Limit::Depth),
     "{err:?}"
   );
 
+  let wide_settings = Settings::new().with_limits(Limits::untrusted().with(Limit::Nodes, 12));
+  let wide_gate = Gate::untrusted(&wide_settings);
   let ok_wide = Filter::any((0..6).map(|i| Item::SIGNED.eq(i)));
-  assert!(gate.check(ok_wide).is_ok());
+  assert!(wide_gate.check(ok_wide).is_ok());
 
   let too_wide = Filter::any((0..20).map(|i| Item::SIGNED.eq(i)));
-  let err = gate.check(too_wide).unwrap_err();
+  let err = wide_gate.check(too_wide).unwrap_err();
   assert!(
     matches!(err, Rejection::Limit(l) if l.which() == Limit::Nodes),
     "{err:?}"
